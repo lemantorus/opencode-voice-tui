@@ -174,7 +174,7 @@ def ensure_model(pack):
     except Exception:
         threads = 0
     if threads <= 0:
-        threads = max(1, min(8, os.cpu_count() or 4))
+        threads = max(1, min(4, os.cpu_count() or 4))
     threads = max(1, min(threads, 16))
     model = tinyasr.Model(str(path), threads=threads)
     loaded[pack] = model
