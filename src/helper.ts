@@ -1,25 +1,42 @@
-// Python worker embedded as source. TinyASR runs in a Python child process started with
-// `python -u -c <source>` by the Node/Bun side of the TUI plugin.
-//
-// Protocol: one JSON object per line over stdin/stdout.
-//   worker -> host: {"type":"status","stage":"loading_model","model":"en-ru-uk"}
-//                   {"type":"ready","model":"en-ru-uk","languages":["en","ru","uk"]}
-//                   {"type":"fatal","error":"..."}
-//   host -> worker: {"id":1,"op":"ping"}
-//                   {"id":2,"op":"transcribe","path":"/abs/audio.wav","language":"en"}
-//                   {"id":3,"op":"shutdown"}
-//   worker -> host: {"id":2,"ok":true,"result":{"text":"...","words":[...],...}}
-//                   {"id":2,"ok":false,"error":"..."}
+// Python worker embedded as source (shared design with opencode-voice-desktop).
+// Protocol: one JSON object per line over stdin/stdout (ready / progress / result).
 
 export const HELPER_SOURCE = String.raw`import base64
+import gzip
 import json
 import os
 import sys
 import tempfile
 import time
-
+import urllib.request
+from collections import OrderedDict
 
 MODEL_ID = os.environ.get("VOICE_TINYASR_MODEL", "en-ru-uk") or "en-ru-uk"
+MODEL_DIR = os.environ.get("VOICE_MODEL_DIR", "") or os.path.join(os.path.expanduser("~"), ".local", "share", "opencode-voice-models")
+HF_BASE = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
+MODEL_END = ".tzf.gz"
+MAX_LOADED = 4
+
+CYRILLIC_LANGS = ("ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "mn", "tg", "tt", "ba")
+INDIC = {
+    "hi": "devanagari", "mr": "devanagari",
+    "bn": "bengali", "as": "bengali",
+    "pa": "gurmukhi", "gu": "gujarati", "or": "oriya",
+    "ta": "tamil", "te": "telugu", "kn": "kannada", "ml": "malayalam", "si": "sinhala",
+}
+OTHER_SCRIPT = {
+    "zh": "cjk", "yue": "cjk", "ja": "cjk",
+    "ko": "hangul",
+    "ar": "arabic", "fa": "arabic", "ur": "arabic",
+    "he": "hebrew",
+    "th": "thai", "lo": "lao", "km": "khmer", "my": "myanmar",
+    "am": "ethiopic", "el": "greek", "hy": "armenian", "ka": "georgian",
+}
+
+loaded = OrderedDict()
+installed_cache = {}
+_assets = None
+_cache_dir = None
 
 
 def emit(obj):
@@ -30,30 +47,254 @@ def emit(obj):
         pass
 
 
+def _tinyasr_assets():
+    global _assets
+    if _assets is None:
+        try:
+            from tinyasr import _models
+            _assets = dict(getattr(_models, "ASSETS", {}) or {})
+        except Exception:
+            _assets = {}
+    return _assets
+
+
+def _tinyasr_cache_dir():
+    global _cache_dir
+    if _cache_dir is None:
+        try:
+            from platformdirs import user_cache_path
+            _cache_dir = user_cache_path("tinyasr")
+        except Exception:
+            _cache_dir = os.path.join(os.path.expanduser("~"), ".cache", "tinyasr")
+    return _cache_dir
+
+
+def official_cached_path(pack):
+    asset = _tinyasr_assets().get(pack)
+    if not asset:
+        return None
+    path = _tinyasr_cache_dir() / (asset["sha256"] + ".gz")
+    try:
+        if path.is_file() and path.stat().st_size == asset["size"]:
+            return path
+    except Exception:
+        pass
+    return None
+
+
+def our_model_path(pack):
+    return os.path.join(MODEL_DIR, pack + MODEL_END)
+
+
+def pack_installed(pack):
+    if pack in installed_cache:
+        return installed_cache[pack]
+    ok = official_cached_path(pack) is not None
+    if not ok:
+        p = our_model_path(pack)
+        try:
+            ok = os.path.isfile(p) and os.path.getsize(p) > 1024 * 1024
+        except Exception:
+            ok = False
+    installed_cache[pack] = ok
+    return ok
+
+
+def installed_packs():
+    packs = list(_tinyasr_assets().keys())
+    packs = [p for p in packs if p not in ("silero_vad",)]
+    for name in list(_tinyasr_assets().keys()):
+        if name != "silero_vad" and name not in packs:
+            packs.append(name)
+    try:
+        if os.path.isdir(MODEL_DIR):
+            for name in os.listdir(MODEL_DIR):
+                if name.endswith(MODEL_END):
+                    p = name[: -len(MODEL_END)]
+                    if p not in packs:
+                        packs.append(p)
+    except Exception:
+        pass
+    return sorted({p for p in packs if pack_installed(p)})
+
+
+def download_pack(pack, progress=None):
+    if pack_installed(pack):
+        return official_cached_path(pack) or our_model_path(pack)
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    final = our_model_path(pack)
+    tmp = final + ".part"
+    url = HF_BASE + pack + MODEL_END
+    asset = _tinyasr_assets().get(pack) or {}
+    expected = int(asset.get("size") or 0)
+    req = urllib.request.Request(url, headers={"User-Agent": "opencode-voice/0.4"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            total = int(resp.headers.get("Content-Length") or expected or 0)
+            done = 0
+            with open(tmp, "wb") as f:
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(pack, done, total)
+        with open(tmp, "rb") as f:
+            magic = f.read(2)
+        if magic != b"\x1f\x8b":
+            raise OSError("downloaded file is not gzip")
+        if os.path.getsize(tmp) < 1024 * 1024:
+            raise OSError("downloaded file is too small")
+        os.replace(tmp, final)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        raise
+    installed_cache[pack] = True
+    return final
+
+
+def ensure_model(pack):
+    if pack in loaded:
+        loaded.move_to_end(pack)
+        return loaded[pack]
+    import tinyasr
+    path = official_cached_path(pack)
+    if path is None:
+        path = our_model_path(pack)
+        if not (os.path.isfile(path) and os.path.getsize(path) > 1024 * 1024):
+            path = download_pack(pack)
+    try:
+        threads = int(os.environ.get("VOICE_TINYASR_THREADS", "4") or "4")
+    except Exception:
+        threads = 4
+    threads = max(1, min(threads, 16))
+    model = tinyasr.Model(str(path), threads=threads)
+    loaded[pack] = model
+    while len(loaded) > MAX_LOADED:
+        loaded.popitem(last=False)
+    return model
+
+
+def resolve_lang(model, code):
+    try:
+        langs = list(getattr(model, "languages", ()) or ())
+    except Exception:
+        langs = []
+    if not langs:
+        return code
+    low = str(code).lower().replace("_", "-")
+    for l in langs:
+        if str(l).lower().replace("_", "-") == low:
+            return l
+    base = low.split("-")[0]
+    for l in langs:
+        if str(l).lower().replace("_", "-").split("-")[0] == base:
+            return l
+    for l in langs:
+        if low.startswith(str(l).lower().split("-")[0]):
+            return l
+    return langs[0]
+
+
+def script_of_lang(lang):
+    base = str(lang).lower().replace("_", "-").split("-")[0]
+    if base in CYRILLIC_LANGS:
+        return "cyrillic"
+    if base in INDIC:
+        return INDIC[base]
+    if base in OTHER_SCRIPT:
+        return OTHER_SCRIPT[base]
+    return "latin"
+
+
+def char_script(ch):
+    o = ord(ch)
+    if (0x41 <= o <= 0x5A) or (0x61 <= o <= 0x7A) or (0x00C0 <= o <= 0x024F) or (0x1E00 <= o <= 0x1EFF):
+        return "latin"
+    if 0x0400 <= o <= 0x052F:
+        return "cyrillic"
+    if (0x4E00 <= o <= 0x9FFF) or (0x3400 <= o <= 0x4DBF) or (0x3040 <= o <= 0x30FF) or (0x31F0 <= o <= 0x31FF):
+        return "cjk"
+    if 0xAC00 <= o <= 0xD7AF or 0x1100 <= o <= 0x11FF:
+        return "hangul"
+    if 0x0600 <= o <= 0x06FF or 0x0750 <= o <= 0x077F or 0xFB50 <= o <= 0xFDFF or 0xFE70 <= o <= 0xFEFF:
+        return "arabic"
+    if 0x0590 <= o <= 0x05FF:
+        return "hebrew"
+    if 0x0900 <= o <= 0x097F:
+        return "devanagari"
+    if 0x0980 <= o <= 0x09FF:
+        return "bengali"
+    if 0x0A00 <= o <= 0x0A7F:
+        return "gurmukhi"
+    if 0x0A80 <= o <= 0x0AFF:
+        return "gujarati"
+    if 0x0B00 <= o <= 0x0B7F:
+        return "oriya"
+    if 0x0B80 <= o <= 0x0BFF:
+        return "tamil"
+    if 0x0C00 <= o <= 0x0C7F:
+        return "telugu"
+    if 0x0C80 <= o <= 0x0CFF:
+        return "kannada"
+    if 0x0D00 <= o <= 0x0D7F:
+        return "malayalam"
+    if 0x0D80 <= o <= 0x0DFF:
+        return "sinhala"
+    if 0x0E00 <= o <= 0x0E7F:
+        return "thai"
+    if 0x0E80 <= o <= 0x0EFF:
+        return "lao"
+    if 0x1000 <= o <= 0x109F:
+        return "myanmar"
+    if 0x1200 <= o <= 0x137F:
+        return "ethiopic"
+    if 0x0370 <= o <= 0x03FF:
+        return "greek"
+    if 0x0530 <= o <= 0x058F:
+        return "armenian"
+    if 0x10A0 <= o <= 0x10FF:
+        return "georgian"
+    if 0x1780 <= o <= 0x17FF:
+        return "khmer"
+    if 0x0700 <= o <= 0x074F:
+        return "syriac"
+    return None
+
+
+def script_counts(text):
+    counts = {}
+    for ch in text or "":
+        s = char_script(ch)
+        if s:
+            counts[s] = counts.get(s, 0) + 1
+    return counts
+
+
 def transcript_score(text, lang):
-    text = text or ""
-    cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04FF")
-    lat = sum(1 for ch in text if ("a" <= ch <= "z") or ("A" <= ch <= "Z"))
-    total = cyr + lat
+    counts = script_counts(text)
+    total = sum(counts.values())
     if total == 0:
         return -1.0
-    expected_cyr = lang.lower().split("-")[0] in ("ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "mn", "tg", "tt", "ba")
-    ratio = (cyr / total) if expected_cyr else (lat / total)
-    words = len(text.split())
+    expected = script_of_lang(lang)
+    ratio = counts.get(expected, 0) / total
+    words = len((text or "").split())
     return (total ** 0.8) * (0.22 + 0.78 * ratio) + words * 0.45
 
 
-CYRILLIC_LANGS = ("ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "mn", "tg", "tt", "ba")
-
-
-def _is_cyrillic_lang(lang):
-    return str(lang).lower().split("-")[0] in CYRILLIC_LANGS
-
-
-def _script_counts(text):
-    cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04FF")
-    lat = sum(1 for ch in text if ("a" <= ch <= "z") or ("A" <= ch <= "Z"))
-    return cyr, lat
+def word_is_native(word, lang):
+    counts = script_counts(word.text)
+    if not counts:
+        return False
+    expected = script_of_lang(lang)
+    total = sum(counts.values())
+    return counts.get(expected, 0) > 0 and counts.get(expected, 0) >= total * 0.5
 
 
 def _word_dict(word):
@@ -65,18 +306,10 @@ def _word_dict(word):
     }
 
 
-def _native_word(word, lang):
-    cyr, lat = _script_counts(word.text)
-    if cyr + lat == 0:
-        return False
-    return (cyr >= lat and cyr > 0) if _is_cyrillic_lang(lang) else (lat > cyr)
-
-
 def _result_payload(result, language, extra=None):
-    words = [_word_dict(w) for w in result.words]
     payload = {
         "text": result.text,
-        "words": words,
+        "words": [_word_dict(w) for w in result.words],
         "language": language,
         "model": MODEL_ID,
     }
@@ -85,63 +318,81 @@ def _result_payload(result, language, extra=None):
     return payload
 
 
-def auto_transcribe(model, path, allowed):
+def auto_transcribe(model, path, targets):
     candidates = []
     errors = []
-    for lang in allowed:
+    for target in targets:
+        code = target["code"]
+        pack = target["pack"]
         try:
+            model = ensure_model(pack)
+            lang = resolve_lang(model, code)
             res = model.transcribe(path, language=lang)
-            score = transcript_score(res.text, lang)
-            candidates.append((lang, res, score))
+            score = transcript_score(res.text, code)
+            candidates.append({"code": code, "pack": pack, "lang": lang, "result": res, "score": score, "script": script_of_lang(code)})
         except Exception as exc:
-            errors.append("%s: %s" % (lang, exc))
+            errors.append("%s: %s" % (code, exc))
     if not candidates:
         raise RuntimeError("all languages failed: " + "; ".join(errors))
+    alternatives = [{"language": c["code"], "score": round(c["score"], 3), "text": c["result"].text} for c in candidates]
+    by_script = {}
+    for c in candidates:
+        prev = by_script.get(c["script"])
+        if prev is None or c["score"] > prev["score"]:
+            by_script[c["script"]] = c
+    groups = []
+    for script, cand in by_script.items():
+        words = [_word_dict(w) for w in cand["result"].words if word_is_native(w, cand["lang"])]
+        if words:
+            groups.append((script, cand, words))
+    if not groups:
+        best = max(candidates, key=lambda c: c["score"])
+        return _result_payload(best["result"], best["code"], {"languages": [], "alternatives": alternatives})
+    if len(groups) == 1:
+        script, cand, words = groups[0]
+        return _result_payload(cand["result"], cand["code"], {"languages": [cand["code"]], "alternatives": alternatives})
+    # Prefer non-Latin scripts first, Latin last; Latin words overlapping another script are dropped.
+    order = sorted(groups, key=lambda g: (1 if g[0] == "latin" else 0, -g[1]["score"]))
+    spans = []
+    merged = []
+    used_langs = []
+    for script, cand, words in order:
+        kept_any = False
+        for w in words:
+            if script == "latin":
+                margin = 0.14
+                overlap = any(w["start"] < b + margin and w["end"] > a - margin for a, b in spans)
+                if overlap:
+                    continue
+            else:
+                spans.append((w["start"], w["end"]))
+            merged.append(w)
+            kept_any = True
+            if cand["code"] not in used_langs:
+                used_langs.append(cand["code"])
+        if kept_any and len(used_langs) > 0:
+            pass
+    if not merged:
+        best = max(candidates, key=lambda c: c["score"])
+        return _result_payload(best["result"], best["code"], {"languages": [best["code"]], "alternatives": alternatives})
+    merged.sort(key=lambda w: (w["start"], w["end"]))
+    text = "".join((" " if i and not w["join"] else "") + w["text"] for i, w in enumerate(merged))
+    if len(used_langs) <= 1:
+        code = used_langs[0] if used_langs else mixed_code(candidates)
+        cand = next((c for c in candidates if c["code"] == code), candidates[0])
+        return _result_payload(cand["result"], code, {"languages": [code], "alternatives": alternatives})
+    return {
+        "text": text,
+        "words": merged,
+        "language": "mixed",
+        "languages": used_langs,
+        "model": MODEL_ID,
+        "alternatives": alternatives,
+    }
 
-    alternatives = [{"language": c[0], "score": round(c[2], 3), "text": c[1].text} for c in candidates]
-    cyr_candidates = [c for c in candidates if _is_cyrillic_lang(c[0])]
-    lat_candidates = [c for c in candidates if not _is_cyrillic_lang(c[0])]
 
-    def native_words(candidate):
-        lang, res, _score = candidate
-        return [_word_dict(w) for w in res.words if _native_word(w, lang)]
-
-    best_cyr = max(cyr_candidates, key=lambda c: c[2]) if cyr_candidates else None
-    best_lat = max(lat_candidates, key=lambda c: c[2]) if lat_candidates else None
-    cyr_words = native_words(best_cyr) if best_cyr else []
-    lat_words = native_words(best_lat) if best_lat else []
-
-    if cyr_words and lat_words:
-        margin = 0.14
-        cyr_spans = [(w["start"] - margin, w["end"] + margin) for w in cyr_words]
-        kept_lat = []
-        for w in lat_words:
-            overlap = any(w["start"] < b and w["end"] > a for a, b in cyr_spans)
-            if not overlap:
-                kept_lat.append(w)
-        if kept_lat:
-            merged = [(w, best_cyr[0]) for w in cyr_words] + [(w, best_lat[0]) for w in kept_lat]
-            merged.sort(key=lambda item: (item[0]["start"], item[0]["end"]))
-            text = "".join((" " if i and not w["join"] else "") + w["text"] for i, (w, _lang) in enumerate(merged))
-            lats = []
-            for _w, lang in merged:
-                if lang not in lats:
-                    lats.append(lang)
-            return {
-                "text": text,
-                "words": [w for w, _lang in merged],
-                "language": "mixed",
-                "languages": lats,
-                "alternatives": alternatives,
-            }
-        return _result_payload(best_cyr[1], best_cyr[0], {"languages": [best_cyr[0]], "alternatives": alternatives})
-
-    if cyr_words:
-        return _result_payload(best_cyr[1], best_cyr[0], {"languages": [best_cyr[0]], "alternatives": alternatives})
-    if lat_words:
-        return _result_payload(best_lat[1], best_lat[0], {"languages": [best_lat[0]], "alternatives": alternatives})
-    best = max(candidates, key=lambda c: c[2])
-    return _result_payload(best[1], best[0], {"languages": [], "alternatives": alternatives})
+def mixed_code(candidates):
+    return candidates[0]["code"]
 
 
 def main():
@@ -150,22 +401,10 @@ def main():
     except Exception as exc:
         emit({"type": "fatal", "error": "Cannot import tinyasr: %s: %s" % (type(exc).__name__, exc)})
         return
-
     try:
-        threads = int(os.environ.get("VOICE_TINYASR_THREADS", "4") or "4")
-    except Exception:
-        threads = 4
-    threads = max(1, min(threads, 16))
-
-    try:
-        emit({"type": "status", "stage": "loading_model", "model": MODEL_ID, "threads": threads})
-        model = tinyasr.Model(MODEL_ID, threads=threads)
-        languages = list(getattr(model, "languages", ()) or ())
-        emit({"type": "ready", "model": MODEL_ID, "languages": languages,
-              "python": "%d.%d.%d" % (sys.version_info[0], sys.version_info[1], sys.version_info[2]),
-              "tinyasr_version": str(getattr(tinyasr, "__version__", ""))})
+        emit({"type": "ready", "model": "multi", "languages": [], "python": "%d.%d.%d" % (sys.version_info[0], sys.version_info[1], sys.version_info[2]), "installed": installed_packs()})
     except Exception as exc:
-        emit({"type": "fatal", "error": "Cannot load TinyASR model %s: %s: %s" % (MODEL_ID, type(exc).__name__, exc)})
+        emit({"type": "fatal", "error": "Cannot start TinyASR helper: %s: %s" % (type(exc).__name__, exc)})
         return
 
     for raw in sys.stdin:
@@ -177,20 +416,32 @@ def main():
         except Exception as exc:
             emit({"type": "error", "error": "bad request: %s" % exc})
             continue
-
         rid = req.get("id")
         op = req.get("op")
-
         if op == "ping":
-            emit({"id": rid, "ok": True, "result": {"pong": True, "model": MODEL_ID, "languages": languages}})
+            emit({"id": rid, "ok": True, "result": {"pong": True, "installed": installed_packs()}})
             continue
-
         if op == "shutdown":
             emit({"id": rid, "ok": True, "result": {"bye": True}})
             break
-
+        if op == "download":
+            packs = [str(p) for p in (req.get("packs") or []) if p]
+            try:
+                total_packs = len(packs)
+                for idx, pack in enumerate(packs):
+                    def progress(p, done, total, _idx=idx):
+                        pct = (100.0 * done / total) if total else 0.0
+                        emit({"type": "progress", "id": rid, "pack": p, "bytes": done, "total": total, "percent": round(pct, 2), "index": _idx + 1, "total_packs": total_packs})
+                    download_pack(pack, progress)
+                    emit({"type": "progress", "id": rid, "pack": pack, "bytes": 1, "total": 1, "percent": 100.0, "index": idx + 1, "total_packs": total_packs})
+                emit({"id": rid, "ok": True, "result": {"installed": installed_packs(), "packs": packs}})
+            except Exception as exc:
+                emit({"id": rid, "ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
+            continue
         if op == "transcribe":
             requested = req.get("language") or "auto"
+            targets = req.get("languages") or []
+            targets = [{"code": str(t.get("code")), "pack": str(t.get("pack"))} for t in targets if isinstance(t, dict) and t.get("code") and t.get("pack")]
             path = req.get("path")
             tmp_path = None
             started = time.perf_counter()
@@ -204,17 +455,30 @@ def main():
                     path = tmp_path
                 if not path:
                     raise ValueError("missing audio (path or audio_b64)")
+                if not targets:
+                    targets = [{"code": requested if requested != "auto" else "en", "pack": req.get("pack") or MODEL_ID}]
                 if requested == "auto":
-                    allowed = [str(x) for x in (req.get("languages") or languages) if str(x) in languages]
-                    if not allowed:
-                        allowed = list(languages) or ["en"]
-                    payload = auto_transcribe(model, path, allowed)
+                    if not targets:
+                        raise ValueError("no languages enabled")
+                    chosen_targets = targets
                 else:
-                    result = model.transcribe(path, language=requested)
-                    payload = _result_payload(result, requested)
-                elapsed = time.perf_counter() - started
+                    pin = [t for t in targets if t["code"] == requested]
+                    if not pin:
+                        pin = [{"code": requested, "pack": targets[0]["pack"]}]
+                    chosen_targets = pin
+                for t in chosen_targets:
+                    ensure_progress = None
+                    ensure_model(t["pack"])
+                if requested == "auto":
+                    payload = auto_transcribe(None, path, chosen_targets)
+                else:
+                    t = chosen_targets[0]
+                    model = ensure_model(t["pack"])
+                    lang = resolve_lang(model, t["code"])
+                    result = model.transcribe(path, language=lang)
+                    payload = _result_payload(result, t["code"])
                 payload["requested"] = requested
-                payload["elapsed_sec"] = round(elapsed, 3)
+                payload["elapsed_sec"] = round(time.perf_counter() - started, 3)
                 emit({"id": rid, "ok": True, "result": payload})
             except Exception as exc:
                 emit({"id": rid, "ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
@@ -225,7 +489,6 @@ def main():
                     except Exception:
                         pass
             continue
-
         emit({"id": rid, "ok": False, "error": "unknown op: %r" % (op,)})
 
 
@@ -237,4 +500,3 @@ if __name__ == "__main__":
     except BrokenPipeError:
         pass
 `;
-

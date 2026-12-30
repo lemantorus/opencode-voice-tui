@@ -19,7 +19,7 @@ Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcri
 - **Live animated waveform** — the prompt footer status switches from `🎙 EN` to an animated braille dotted waveform with elapsed timer while recording, then an animated wave while transcribing.
 - **Insert at cursor** — transcribed text is delivered to the focused prompt as a paste event, on the home/new-session screen and inside sessions.
 - **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, ~30× realtime on a laptop CPU. No GPU required.
-- **Languages & mixed speech** — English (US), Русский and optionally Українська. English and Russian are enabled by default; Ukrainian is off until you enable it. The default active mode is **Auto (detect)**: each recording is transcribed in every enabled language and Russian + English words are merged by timestamps, so mixed Russian/English speech works in one clip. You can pin one language if you prefer.
+- **73 languages & mixed speech** — all 38 TinyASR model packs are selectable; add/remove languages via `/voice-languages` (with search), active language via `/voice-language`. English and Russian are enabled by default. The default active mode is **Auto (detect)**: each recording is transcribed in every enabled language and Russian + English words are merged by timestamps, so mixed Russian/English speech works in one clip. You can pin one language if you prefer.
   - `/voice-language` — pick Auto (detect), English, Русский or another enabled language.
   - `/voice-languages` — toggle which languages are enabled.
   - `/voice` — start/stop recording.
@@ -89,7 +89,7 @@ While recording the footer shows an animated braille waveform in red with an ela
 
 ### Languages
 
-Defaults: `English (US)` and `Русский` enabled; active language **Auto (detect)** when more than one language is enabled (existing single-language settings are migrated to Auto). `Українська` is available but disabled by default. In Auto mode every enabled language is tried and native-script words are merged by timestamp, so Russian and English can be mixed inside one recording; pure Russian or pure English clips return the clean result from that language. Use `/voice-languages` to toggle languages; at least one must stay enabled. Enabled languages and the active language are persisted through OpenCode's plugin storage and synchronised across TUI instances.
+Defaults: `English (US)` and `Русский` enabled; active language **Auto (detect)** when more than one language is enabled (existing single-language settings are migrated to Auto). Any of the other 73 catalog languages can be added with `/voice-languages`; missing model packs download on first use. In Auto mode every enabled language is tried and native-script words are merged by timestamp, so Russian and English can be mixed inside one recording; pure Russian or pure English clips return the clean result from that language. Use `/voice-languages` to toggle languages; at least one must stay enabled. Enabled languages and the active language are persisted through OpenCode's plugin storage and synchronised across TUI instances.
 
 ## Configuration (optional)
 

@@ -11,12 +11,15 @@ import os from "node:os";
 import path from "node:path";
 import { TinyAsrEngine, MODEL_ID, errorText } from "./engine.ts";
 import { MicrophoneRecorder, pcmToWav } from "./recorder.ts";
+import { LANGUAGES as CATALOG_LANGUAGES, languageByCode } from "./languages.ts";
 
-const LANGUAGES = [
-  { code: "en", label: "English (US)", short: "EN", native: "English" },
-  { code: "ru", label: "Русский", short: "RU", native: "Русский" },
-  { code: "uk", label: "Українська", short: "UK", native: "Українська" },
-];
+const LANGUAGES = CATALOG_LANGUAGES.map((l) => ({
+  code: l.code,
+  label: l.label,
+  short: l.code.toUpperCase(),
+  native: l.label,
+  pack: l.pack,
+}));
 const AUTO_LANGUAGE = { code: "auto", label: "Auto (detect)", short: "AUTO", native: "Auto" };
 const DEFAULT_ENABLED = ["en", "ru"];
 const TOGGLE_KEY = "Alt+M";
@@ -132,7 +135,8 @@ function formatElapsed(ms: number): string {
 
 function languageInfo(code: string) {
   if (code === "auto") return AUTO_LANGUAGE;
-  return LANGUAGES.find((l) => l.code === code) || LANGUAGES[0];
+  const entry = languageByCode(code) || CATALOG_LANGUAGES[0];
+  return { code: entry.code, label: entry.label, short: entry.code.toUpperCase(), native: entry.label, pack: entry.pack };
 }
 
 function detectUiLocale(): string {
@@ -326,7 +330,11 @@ export default Plugin.define({
         const audioB64 = wav.toString("base64");
         await engine.prepare();
         const language = settings.active;
-        const result = await engine.transcribeBase64(audioB64, language, enabledCodes());
+        const entries = enabledCodes().map((c) => {
+          const info = languageByCode(c);
+          return { code: c, pack: info ? info.pack : "en-ru-uk" };
+        });
+        const result = await engine.transcribeBase64(audioB64, language, entries);
         setState((s: any) => {
           s.transcribing = false;
         });
@@ -427,6 +435,11 @@ export default Plugin.define({
         const selected = await context.ui.dialog.select({
           title: t("configureTitle"),
           placeholder: t("configurePlaceholder"),
+          search: (query: string, options: any[]) => {
+            const q = String(query || "").toLowerCase();
+            if (!q) return options;
+            return options.filter((o: any) => o.title.toLowerCase().includes(q) || String(o.value).toLowerCase().includes(q));
+          },
           options: LANGUAGES.map((l) => ({
             title: `${enabled.includes(l.code) ? "[x]" : "[ ]"} ${l.label}`,
             value: l.code,

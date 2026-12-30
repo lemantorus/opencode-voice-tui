@@ -438,6 +438,7 @@ export class TinyAsrEngine {
         HF_HUB_DISABLE_TELEMETRY: "1",
         VOICE_TINYASR_MODEL: this.model,
         VOICE_TINYASR_THREADS: String(this.threads),
+        VOICE_MODEL_DIR: this.dataDir.replace(/[\\/]+$/, "") + "/models",
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
