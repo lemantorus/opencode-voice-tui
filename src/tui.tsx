@@ -1,0 +1,449 @@
+// Voice Input (TinyASR) — TUI plugin for OpenCode.
+//
+// Press Alt+M (or run /voice, or pick "Voice: Start / stop dictation" in the command
+// palette) to record from the microphone; press again to stop. The recording is
+// transcribed locally by TinyASR (en-ru-uk) and inserted into the active prompt via
+// OpenTUI's paste event. Language selection and language enable/disable are available
+// as palette / slash commands. No OpenCode internals are patched.
+
+import { Plugin } from "@opencode/plugin/tui";
+import os from "node:os";
+import path from "node:path";
+import { TinyAsrEngine, MODEL_ID, errorText } from "./engine.ts";
+import { MicrophoneRecorder, pcmToWav } from "./recorder.ts";
+
+const LANGUAGES = [
+  { code: "en", label: "English (US)", short: "EN", native: "English" },
+  { code: "ru", label: "Русский", short: "RU", native: "Русский" },
+  { code: "uk", label: "Українська", short: "UK", native: "Українська" },
+];
+const DEFAULT_ENABLED = ["en", "ru"];
+const TOGGLE_KEY = "Alt+M";
+const MAX_RECORD_MS = 300000;
+
+const MESSAGES: Record<string, Record<string, string>> = {
+  en: {
+    statusVoice: "voice",
+    statusRec: "● REC",
+    statusTranscribing: "voice …",
+    statusError: "voice !",
+    statusPreparing: "voice …",
+    recording: "Recording… press {{key}} to stop",
+    recordingStopped: "Recorder stopped: {{error}}",
+    recorderError: "Microphone error: {{error}}",
+    noSpeech: "No speech detected.",
+    transcribeError: "Transcription failed: {{error}}",
+    insertFailed: "Could not insert text into the prompt.",
+    transcriptTitle: "Voice transcription",
+    languageSet: "Voice language: {{language}}",
+    chooseLanguage: "Voice language",
+    active: "active",
+    configureTitle: "Voice languages — select to toggle, Esc when done",
+    configurePlaceholder: "Toggle a language",
+    keepOne: "Keep at least one language enabled.",
+    languagesSaved: "Voice languages saved.",
+    group: "Voice",
+    cmdToggle: "Voice: Start / stop dictation",
+    cmdToggleDesc: "Record from the microphone with local TinyASR and insert the text into the prompt",
+    cmdLanguage: "Voice: Select language",
+    cmdLanguages: "Voice: Configure languages",
+    cmdPrepare: "Voice: Prepare TinyASR",
+    preparing: "Preparing TinyASR runtime…",
+    prepared: "TinyASR is ready.",
+    prepareFailed: "TinyASR preparation failed: {{error}}",
+    engineError: "TinyASR error: {{error}}",
+  },
+  ru: {
+    statusVoice: "голос",
+    statusRec: "● ЗАП",
+    statusTranscribing: "голос …",
+    statusError: "голос !",
+    statusPreparing: "голос …",
+    recording: "Запись… нажмите {{key}} для остановки",
+    recordingStopped: "Запись остановлена: {{error}}",
+    recorderError: "Ошибка микрофона: {{error}}",
+    noSpeech: "Речь не распознана.",
+    transcribeError: "Ошибка распознавания: {{error}}",
+    insertFailed: "Не удалось вставить текст в промпт.",
+    transcriptTitle: "Голосовая расшифровка",
+    languageSet: "Язык голоса: {{language}}",
+    chooseLanguage: "Язык голоса",
+    active: "активный",
+    configureTitle: "Языки голоса — выберите для переключения, Esc — готово",
+    configurePlaceholder: "Переключить язык",
+    keepOne: "Оставьте включённым хотя бы один язык.",
+    languagesSaved: "Языки голоса сохранены.",
+    group: "Голос",
+    cmdToggle: "Голос: начать / остановить диктовку",
+    cmdToggleDesc: "Записать речь с микрофона через локальный TinyASR и вставить текст в промпт",
+    cmdLanguage: "Голос: выбрать язык",
+    cmdLanguages: "Голос: настроить языки",
+    cmdPrepare: "Голос: подготовить TinyASR",
+    preparing: "Подготовка окружения TinyASR…",
+    prepared: "TinyASR готов.",
+    prepareFailed: "Не удалось подготовить TinyASR: {{error}}",
+    engineError: "Ошибка TinyASR: {{error}}",
+  },
+};
+
+function languageInfo(code: string) {
+  return LANGUAGES.find((l) => l.code === code) || LANGUAGES[0];
+}
+
+function detectUiLocale(): string {
+  const raw = String(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "en").toLowerCase();
+  return raw.startsWith("ru") ? "ru" : "en";
+}
+
+function interpolate(text: string, vars?: Record<string, any>): string {
+  if (!vars) return text;
+  return text.replace(/\{\{(\w+)\}\}/g, (_m, key) => String(vars[key] ?? ""));
+}
+
+function resolveDataDir(): string {
+  const xdg = process.env.XDG_DATA_HOME;
+  if (xdg) return path.join(xdg, "opencode-voice-tui");
+  return path.join(os.homedir(), ".local", "share", "opencode-voice-tui");
+}
+
+export default Plugin.define({
+  id: "voice-tui",
+  async setup(context: any) {
+    const uiLocale = detectUiLocale();
+    const t = (key: string, vars?: Record<string, any>) => interpolate(MESSAGES[uiLocale]?.[key] || MESSAGES.en[key] || key, vars);
+    const platform =
+      process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
+    const preferred = uiLocale === "ru" ? "ru" : "en";
+
+    // Persisted settings (synced across TUI instances).
+    const [settings, updateSettings] = context.storage.store("settings", {
+      initial: { active: preferred, enabled: [...DEFAULT_ENABLED] },
+    });
+
+    function enabledCodes(): string[] {
+      const raw = Array.isArray(settings.enabled) ? settings.enabled : [];
+      return LANGUAGES.map((l) => l.code).filter((code) => raw.includes(code));
+    }
+
+    // Normalize loaded settings once.
+    {
+      const codes = enabledCodes();
+      const valid = codes.length ? codes : [...DEFAULT_ENABLED];
+      const active = valid.includes(settings.active) ? settings.active : valid.includes(preferred) ? preferred : valid[0];
+      if (!codes.length || active !== settings.active || valid.join(",") !== codes.join(",")) {
+        await updateSettings((draft: any) => {
+          draft.enabled = valid;
+          draft.active = active;
+        });
+      }
+    }
+
+    // Ephemeral UI state, reactive through the Solid-backed memory store.
+    const [state, setState] = context.storage.memory("state", {
+      initial: {
+        recording: false,
+        transcribing: false,
+        engineStage: "checking",
+        engineError: "",
+        engineDetail: "",
+        model: MODEL_ID,
+        pythonVersion: "",
+      },
+    });
+
+    function showToast(message: string, variant = "info", duration = 3000) {
+      try {
+        context.ui.toast.show({ title: "Voice", message, variant, duration });
+      } catch {
+        // ignore toast failures
+      }
+    }
+
+    const engine = new TinyAsrEngine({
+      dataDir: resolveDataDir(),
+      options: context.options || {},
+      onStatus: (status: any) => {
+        setState((s: any) => {
+          s.engineStage = status.stage;
+          s.engineError = status.error || "";
+          s.engineDetail = status.detail || "";
+          s.model = status.model || MODEL_ID;
+          s.pythonVersion = status.pythonVersion || "";
+        });
+      },
+    });
+
+    let readyNotified = false;
+    function prepareEngine(notify = false) {
+      if (engine.disposed) return;
+      engine
+        .prepare()
+        .then(() => {
+          if (notify) showToast(t("prepared"), "success", 2200);
+          else if (!readyNotified) readyNotified = true;
+        })
+        .catch((error: any) => {
+          if (notify) showToast(t("prepareFailed", { error: errorText(error) }), "error", 8000);
+        });
+    }
+
+    let autoStopTimer: any = null;
+    const recorder = new MicrophoneRecorder({
+      platform,
+      onUnexpectedExit: (message: string) => {
+        if (!state.recording) return;
+        if (autoStopTimer) {
+          clearTimeout(autoStopTimer);
+          autoStopTimer = null;
+        }
+        setState((s: any) => {
+          s.recording = false;
+        });
+        showToast(t("recordingStopped", { error: message }), "error", 7000);
+      },
+    });
+
+    function insertIntoPrompt(text: string): boolean {
+      try {
+        const keyInput = (context.renderer as any)?.keyInput;
+        if (keyInput && typeof keyInput.processPaste === "function") {
+          keyInput.processPaste(new TextEncoder().encode(text));
+          return true;
+        }
+      } catch {
+        // fall through
+      }
+      return false;
+    }
+
+    async function stopAndTranscribe() {
+      if (!state.recording && !recorder.recording) return;
+      if (autoStopTimer) {
+        clearTimeout(autoStopTimer);
+        autoStopTimer = null;
+      }
+      setState((s: any) => {
+        s.recording = false;
+        s.transcribing = true;
+      });
+      let pcm: Buffer;
+      try {
+        pcm = await recorder.stopWithFallback();
+      } catch (error: any) {
+        setState((s: any) => {
+          s.transcribing = false;
+        });
+        showToast(t("recorderError", { error: errorText(error) }), "error", 7000);
+        return;
+      }
+      if (!pcm || pcm.length < 1600) {
+        setState((s: any) => {
+          s.transcribing = false;
+        });
+        showToast(t("noSpeech"), "warning", 3000);
+        return;
+      }
+      try {
+        const wav = pcmToWav(pcm);
+        const audioB64 = wav.toString("base64");
+        await engine.prepare();
+        const language = settings.active;
+        const result = await engine.transcribeBase64(audioB64, language);
+        setState((s: any) => {
+          s.transcribing = false;
+        });
+        const text = String(result?.text || "").trim();
+        if (!text) {
+          showToast(t("noSpeech"), "warning", 3000);
+          return;
+        }
+        if (!insertIntoPrompt(text)) {
+          showToast(t("insertFailed"), "error", 6000);
+          try {
+            await context.ui.dialog.alert({ title: t("transcriptTitle"), message: text });
+          } catch {
+            // ignore
+          }
+        }
+      } catch (error: any) {
+        setState((s: any) => {
+          s.transcribing = false;
+        });
+        showToast(t("transcribeError", { error: errorText(error) }), "error", 9000);
+      }
+    }
+
+    async function toggleDictation() {
+      if (state.transcribing) return;
+      if (state.recording) {
+        await stopAndTranscribe();
+        return;
+      }
+      if (state.engineStage === "error") {
+        // Retry preparation in the background while recording.
+        engine.reset();
+        setState((s: any) => {
+          s.engineStage = "checking";
+          s.engineError = "";
+        });
+        prepareEngine(false);
+      }
+      try {
+        await recorder.start();
+        setState((s: any) => {
+          s.recording = true;
+        });
+        showToast(t("recording", { key: TOGGLE_KEY }), "info", 2200);
+        if (autoStopTimer) clearTimeout(autoStopTimer);
+        autoStopTimer = setTimeout(() => {
+          autoStopTimer = null;
+          if (state.recording) stopAndTranscribe().catch(() => {});
+        }, MAX_RECORD_MS);
+        if (autoStopTimer && typeof autoStopTimer.unref === "function") autoStopTimer.unref();
+        if (!engine.isReady() && engine.status.stage !== "error") prepareEngine(false);
+      } catch (error: any) {
+        showToast(t("recorderError", { error: errorText(error) }), "error", 8000);
+      }
+    }
+
+    async function chooseLanguage() {
+      const list = LANGUAGES.filter((l) => enabledCodes().includes(l.code));
+      if (!list.length) return;
+      const selected = await context.ui.dialog.select({
+        title: t("chooseLanguage"),
+        current: settings.active,
+        options: list.map((l) => ({
+          title: l.label,
+          value: l.code,
+          description: l.code === settings.active ? t("active") : undefined,
+        })),
+      });
+      if (!selected) return;
+      const code = String(selected);
+      await updateSettings((draft: any) => {
+        draft.active = code;
+      });
+      showToast(t("languageSet", { language: languageInfo(code).label }), "success", 1800);
+    }
+
+    async function configureLanguages() {
+      while (true) {
+        const enabled = enabledCodes();
+        const selected = await context.ui.dialog.select({
+          title: t("configureTitle"),
+          placeholder: t("configurePlaceholder"),
+          options: LANGUAGES.map((l) => ({
+            title: `${enabled.includes(l.code) ? "[x]" : "[ ]"} ${l.label}`,
+            value: l.code,
+            description: `${l.code}${l.code === settings.active ? " · " + t("active") : ""}`,
+          })),
+        });
+        if (!selected) break;
+        const code = String(selected);
+        const has = settings.enabled.includes(code);
+        if (has && settings.enabled.length <= 1) {
+          showToast(t("keepOne"), "warning", 3000);
+          continue;
+        }
+        await updateSettings((draft: any) => {
+          const current = Array.isArray(draft.enabled) ? draft.enabled : [];
+          draft.enabled = LANGUAGES.map((l) => l.code).filter((c) => (c === code ? !has : current.includes(c)));
+          if (!draft.enabled.includes(draft.active)) draft.active = draft.enabled[0];
+        });
+      }
+      showToast(t("languagesSaved"), "success", 1800);
+    }
+
+    function retryEngine() {
+      engine.reset();
+      setState((s: any) => {
+        s.engineStage = "checking";
+        s.engineError = "";
+      });
+      prepareEngine(true);
+    }
+
+    function StatusPill() {
+      const label = () => {
+        if (state.recording) return t("statusRec");
+        if (state.transcribing) return t("statusTranscribing");
+        if (state.engineStage === "error") return t("statusError");
+        if (state.engineStage !== "ready") return t("statusPreparing");
+        return `${t("statusVoice")} · ${languageInfo(settings.active).short}`;
+      };
+      const color = () => {
+        if (state.recording) return "#ef4444";
+        if (state.transcribing) return "#eab308";
+        if (state.engineStage === "error") return "#ef4444";
+        return context.theme?.text?.weak || "#888888";
+      };
+      return <text fg={color()}>{label()}</text>;
+    }
+
+    context.ui.slot({ append: "prompt.footer.status", render: () => <StatusPill /> });
+    context.ui.slot({ append: "home.footer.status", render: () => <StatusPill /> });
+
+    context.keymap.layer(() => ({
+      mode: "global",
+      priority: 50,
+      commands: [
+        {
+          id: "voice-tui.toggle",
+          title: t("cmdToggle"),
+          description: t("cmdToggleDesc"),
+          group: t("group"),
+          bind: "alt+m",
+          palette: true,
+          slash: { name: "voice" },
+          run: async () => {
+            await toggleDictation();
+          },
+        },
+        {
+          id: "voice-tui.language",
+          title: t("cmdLanguage"),
+          group: t("group"),
+          palette: true,
+          slash: { name: "voice-language" },
+          run: async () => {
+            await chooseLanguage();
+          },
+        },
+        {
+          id: "voice-tui.languages",
+          title: t("cmdLanguages"),
+          group: t("group"),
+          palette: true,
+          slash: { name: "voice-languages" },
+          run: async () => {
+            await configureLanguages();
+          },
+        },
+        {
+          id: "voice-tui.prepare",
+          title: t("cmdPrepare"),
+          group: t("group"),
+          palette: true,
+          run: async () => {
+            retryEngine();
+          },
+        },
+      ],
+    }));
+
+    prepareEngine(false);
+
+    return () => {
+      if (autoStopTimer) {
+        clearTimeout(autoStopTimer);
+        autoStopTimer = null;
+      }
+      try {
+        recorder.cancel();
+      } catch {
+        // ignore
+      }
+      engine.dispose();
+    };
+  },
+});

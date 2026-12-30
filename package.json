@@ -1,0 +1,33 @@
+{
+  "name": "opencode-voice-tui",
+  "version": "0.1.0",
+  "description": "Local speech-to-text dictation for OpenCode TUI, powered by TinyASR",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "opencode",
+    "opencode-tui",
+    "plugin",
+    "voice",
+    "speech-to-text",
+    "dictation",
+    "tinyasr",
+    "whisper"
+  ],
+  "exports": {
+    "./tui": "./src/tui.tsx"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  }
+}
