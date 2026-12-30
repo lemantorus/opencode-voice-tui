@@ -16,6 +16,7 @@ Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcri
 ## Features
 
 - **Toggle dictation** — `Alt+M` by default, `/voice`, or palette command **Voice: Start / stop dictation**. Use `/voice-shortcut` (palette **Voice: Set keyboard shortcut**) to pick another key combination; the choice is persisted in plugin storage and rebinds the global layer.
+- **Streaming into the prompt** — while recording, PCM chunks are streamed to the TinyASR helper (`Model.stream()`). Committed phrases appear directly in the prompt input as you speak (draft hypotheses are not painted, so words/languages do not flicker); on stop the final transcript replaces the live preview, preserving any prefix text already in the prompt. Multiple enabled packs fall back to batch transcription after stop. The helper is capped at 4 CPU threads by default to keep the TUI responsive.
 - **Live animated waveform** — the prompt footer status switches from `🎙 EN` to an animated braille dotted waveform with elapsed timer while recording, then an animated wave while transcribing.
 - **Insert at cursor** — transcribed text is delivered to the focused prompt as a paste event, on the home/new-session screen and inside sessions.
 - **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, ~30× realtime on a laptop CPU. No GPU required.

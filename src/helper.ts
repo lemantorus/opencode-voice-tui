@@ -397,7 +397,92 @@ def mixed_code(candidates):
     return candidates[0]["code"]
 
 
+STREAM_CTX = None
+STREAM_CHUNK_BYTES = 16000  # 0.5 s of 16 kHz mono s16le
+
+
+def _stream_join(words):
+    return "".join((" " if i and not w.get("join") else "") + str(w.get("text", "")) for i, w in enumerate(words))
+
+
+def _stream_emit(ctx, payload):
+    msg = {"type": "stream", "stream": ctx["id"]}
+    msg.update(payload)
+    emit(msg)
+
+
+def _stream_handle_events(ctx, events):
+    import tinyasr
+    for ev in events:
+        if isinstance(ev, tinyasr.Language):
+            code = str(ev.code)
+            if code not in ctx["detected"]:
+                ctx["detected"].append(code)
+            _stream_emit(ctx, {"event": "language", "language": code})
+        elif isinstance(ev, tinyasr.Partial):
+            ctx["draft"] = list(ev.open) + list(ev.tail)
+        elif isinstance(ev, tinyasr.Commit):
+            ctx["commits"].extend(_word_dict(w) for w in ev.words)
+            ctx["draft"] = []
+            words = list(ctx["commits"])
+            _stream_emit(ctx, {"event": "commit", "text": _stream_join(words), "words": words})
+
+
+def _stream_push_buffer(ctx, final=False):
+    buf = ctx["buf"]
+    while len(buf) >= STREAM_CHUNK_BYTES:
+        chunk = buf[:STREAM_CHUNK_BYTES]
+        buf = buf[STREAM_CHUNK_BYTES:]
+        _stream_handle_events(ctx, ctx["stream"].push(chunk))
+    if final and buf:
+        if len(buf) % 2:
+            buf = buf[:-1]
+        if buf:
+            _stream_handle_events(ctx, ctx["stream"].push(buf))
+            buf = b""
+    ctx["buf"] = buf
+
+
+def _stream_close(ctx):
+    if not ctx:
+        return
+    try:
+        ctx["stream"].close()
+    except Exception:
+        pass
+
+
+def _stream_finish_ctx(ctx):
+    _stream_push_buffer(ctx, final=True)
+    _stream_handle_events(ctx, ctx["stream"].finish())
+    try:
+        ctx["stream"].close()
+    except Exception:
+        pass
+    words = list(ctx["commits"])
+    if ctx.get("draft"):
+        words.extend(_word_dict(w) for w in ctx["draft"])
+    text = _stream_join(words)
+    detected = ctx.get("detected") or []
+    requested = ctx.get("requested") or "auto"
+    if requested == "auto":
+        language = "mixed" if len(detected) > 1 else (detected[0] if detected else (ctx.get("languages") or ["en"])[0])
+    else:
+        language = requested
+    return {
+        "text": text,
+        "words": words,
+        "language": language,
+        "languages": detected,
+        "model": MODEL_ID,
+        "streamed": True,
+        "requested": requested,
+        "elapsed_sec": round(time.perf_counter() - ctx["started"], 3),
+    }
+
+
 def main():
+    global STREAM_CTX
     try:
         import tinyasr
     except Exception as exc:
@@ -425,6 +510,90 @@ def main():
             continue
         rid = req.get("id")
         op = req.get("op")
+        if op == "stream_push":
+            ctx = STREAM_CTX
+            if not ctx or ctx.get("id") != req.get("stream"):
+                emit({"type": "stream", "stream": req.get("stream"), "event": "error", "error": "no active stream"})
+                continue
+            try:
+                raw = base64.b64decode(req.get("audio_b64") or "")
+                ctx["buf"] += raw
+                _stream_push_buffer(ctx, False)
+            except Exception as exc:
+                _stream_emit(ctx, {"event": "error", "error": "%s: %s" % (type(exc).__name__, exc)})
+                _stream_close(ctx)
+                STREAM_CTX = None
+            continue
+        if op == "stream_start":
+            try:
+                if STREAM_CTX:
+                    _stream_close(STREAM_CTX)
+                    STREAM_CTX = None
+                requested = req.get("language") or "auto"
+                targets = req.get("languages") or []
+                targets = [{"code": str(t.get("code")), "pack": str(t.get("pack"))} for t in targets if isinstance(t, dict) and t.get("code") and t.get("pack")]
+                if not targets:
+                    targets = [{"code": requested if requested != "auto" else "en", "pack": req.get("pack") or MODEL_ID}]
+                if requested == "auto":
+                    chosen_targets = targets
+                else:
+                    pin = [t for t in targets if t["code"] == requested]
+                    if not pin:
+                        pin = [{"code": requested, "pack": targets[0]["pack"]}]
+                    chosen_targets = pin
+                packs = []
+                for t in chosen_targets:
+                    if t["pack"] not in packs:
+                        packs.append(t["pack"])
+                if len(packs) != 1:
+                    raise ValueError("streaming supports one model pack at a time")
+                pack = packs[0]
+                model = ensure_model(pack)
+                codes = []
+                for t in chosen_targets:
+                    code = resolve_lang(model, t["code"])
+                    if code not in codes:
+                        codes.append(code)
+                if not codes:
+                    raise ValueError("no languages for stream")
+                stream = model.stream(language=codes)
+                STREAM_CTX = {
+                    "id": rid,
+                    "stream": stream,
+                    "pack": pack,
+                    "languages": codes,
+                    "requested": requested,
+                    "commits": [],
+                    "draft": [],
+                    "buf": b"",
+                    "detected": [],
+                    "started": time.perf_counter(),
+                }
+                emit({"id": rid, "ok": True, "result": {"stream": rid, "pack": pack, "languages": codes}})
+            except Exception as exc:
+                emit({"id": rid, "ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
+            continue
+        if op == "stream_finish":
+            ctx = STREAM_CTX
+            if not ctx or ctx.get("id") != req.get("stream"):
+                emit({"id": rid, "ok": False, "error": "no active stream"})
+                continue
+            STREAM_CTX = None
+            try:
+                payload = _stream_finish_ctx(ctx)
+                emit({"id": rid, "ok": True, "result": payload})
+            except Exception as exc:
+                _stream_close(ctx)
+                emit({"id": rid, "ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
+            continue
+        if op == "stream_cancel":
+            ctx = STREAM_CTX
+            if ctx and ctx.get("id") == req.get("stream"):
+                STREAM_CTX = None
+                _stream_close(ctx)
+            if rid is not None:
+                emit({"id": rid, "ok": True, "result": {"cancelled": True}})
+            continue
         if op == "ping":
             emit({"id": rid, "ok": True, "result": {"pong": True, "installed": installed_packs()}})
             continue

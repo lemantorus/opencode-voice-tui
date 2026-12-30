@@ -112,6 +112,7 @@ export class TinyAsrEngine {
   stderrTail = "";
   nextId = 1;
   pending: Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: any }> = new Map();
+  streamListeners: Map<number, (event: any) => void> = new Map();
   readyWaiter: ReadyWaiter | null = null;
   starting: Promise<void> | null = null;
   generation = 0;
@@ -336,6 +337,7 @@ export class TinyAsrEngine {
       entry.reject(error);
     }
     this.pending.clear();
+    this.streamListeners.clear();
   }
 
   _onStdout(text: string) {
@@ -362,6 +364,18 @@ export class TinyAsrEngine {
 
   _onMessage(message: any) {
     if (!message || typeof message !== "object") return;
+    if (message.type === "stream") {
+      const id = Number(message.stream);
+      const listener = this.streamListeners.get(id);
+      if (listener) {
+        try {
+          listener(message);
+        } catch {
+          // ignore listener errors
+        }
+      }
+      return;
+    }
     if (message.type === "status") {
       if (message.stage === "loading_model") {
         this._update({
@@ -380,6 +394,7 @@ export class TinyAsrEngine {
         detail: "",
         model: message.model || this.model,
         languages: Array.isArray(message.languages) ? message.languages.map(String) : [],
+        installedPacks: Array.isArray(message.installed) ? message.installed.map(String) : this.status.installedPacks || [],
         pythonVersion: message.python ? String(message.python) : this.status.pythonVersion,
         package: message.tinyasr_version ? String(message.tinyasr_version) : this.status.package,
       });
@@ -546,33 +561,36 @@ export class TinyAsrEngine {
   }
 
   async _requestTranscribe(fields: Record<string, any>, language: string, languages?: string[]): Promise<any> {
+    const allowed = Array.isArray(languages) && languages.length ? languages : undefined;
+    return await this._request("transcribe", Object.assign({ language, languages: allowed }, fields));
+  }
+
+  async _request(op: string, fields: Record<string, any>, timeoutMs = 600000): Promise<any> {
     await this.prepare();
     if (!this.isReady()) throw new VoiceError("TinyASR is not ready.", "not_ready");
     const child = this.child;
-    if (!child || !child.stdin || child.stdin.destroyed) throw new VoiceError("TinyASR helper is not running.", "worker_not_running");
+    const stdin = child?.stdin;
+    if (!stdin || stdin.destroyed) throw new VoiceError("TinyASR helper is not running.", "worker_not_running");
     const id = this.nextId++;
-    const allowed = Array.isArray(languages) && languages.length ? languages : undefined;
-    const payload = JSON.stringify(Object.assign({ id, op: "transcribe", language, languages: allowed }, fields)) + "\n";
+    const payload = JSON.stringify(Object.assign({ id, op }, fields)) + "\n";
     return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
-        const error = new VoiceError("Transcription timed out.", "timeout");
-        this.stopWorker("Transcription timed out.");
+        const error = new VoiceError("TinyASR request timed out.", "timeout");
+        this.stopWorker("TinyASR request timed out.");
         reject(error);
-      }, 600000);
+      }, timeoutMs);
       if (typeof timer.unref === "function") timer.unref();
       this.pending.set(id, { resolve, reject, timer });
       let written = false;
       try {
-        written = child.stdin.write(payload);
+        written = stdin.write(payload);
       } catch {
         written = false;
       }
       if (!written) {
-        // Backpressure or a failed pipe: Node's write still buffers when it returns false,
-        // so only fail if the stream is closed/destroyed.
-        const usable = !child.stdin.destroyed && !child.stdin.writableEnded;
+        const usable = !stdin.destroyed && !stdin.writableEnded;
         if (!usable) {
           this.pending.delete(id);
           try {
@@ -580,10 +598,53 @@ export class TinyAsrEngine {
           } catch {
             // ignore
           }
-          reject(new VoiceError("Could not send audio to the TinyASR helper.", "worker_write"));
+          reject(new VoiceError("Could not send data to the TinyASR helper.", "worker_write"));
         }
       }
     });
+  }
+
+  async startStream(language: string, languages: any[], onEvent?: (event: any) => void): Promise<{ id: number; pack: string; languages: string[] }> {
+    const result = await this._request("stream_start", { language, languages }, 600000);
+    const id = Number(result?.stream);
+    if (!Number.isFinite(id)) throw new VoiceError("TinyASR streaming did not start.", "stream_start");
+    if (typeof onEvent === "function") this.streamListeners.set(id, onEvent);
+    return {
+      id,
+      pack: String(result?.pack || ""),
+      languages: Array.isArray(result?.languages) ? result.languages.map(String) : [],
+    };
+  }
+
+  streamPush(id: number, pcm: Buffer): boolean {
+    const child = this.child;
+    const stdin = child?.stdin;
+    if (!this.isReady() || !stdin || stdin.destroyed || stdin.writableEnded || !pcm || !pcm.length) return false;
+    try {
+      stdin.write(JSON.stringify({ op: "stream_push", stream: id, audio_b64: pcm.toString("base64") }) + "\n");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async finishStream(id: number): Promise<any> {
+    try {
+      return await this._request("stream_finish", { stream: id }, 600000);
+    } finally {
+      this.streamListeners.delete(id);
+    }
+  }
+
+  cancelStream(id: number) {
+    this.streamListeners.delete(id);
+    const stdin = this.child?.stdin;
+    if (!stdin || stdin.destroyed || stdin.writableEnded) return;
+    try {
+      stdin.write(JSON.stringify({ op: "stream_cancel", stream: id }) + "\n");
+    } catch {
+      // ignore
+    }
   }
 
   dispose() {
