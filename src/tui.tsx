@@ -294,6 +294,23 @@ export default Plugin.define({
         });
     }
 
+    let autoStopTimer: any = null;
+    const recorder = new MicrophoneRecorder({
+      platform,
+      onUnexpectedExit: (message: string) => {
+        if (!state.recording) return;
+        if (autoStopTimer) {
+          clearTimeout(autoStopTimer);
+          autoStopTimer = null;
+        }
+        setState((s: any) => {
+          s.recording = false;
+        });
+        stopWaveTimer();
+        showToast(t("recordingStopped", { error: message }), "error", 7000);
+      },
+    });
+
     function insertIntoPrompt(text: string): boolean {
       try {
         const keyInput = (context.renderer as any)?.keyInput;
@@ -306,184 +323,6 @@ export default Plugin.define({
       }
       return false;
     }
-
-    function promptEditor(): any {
-      try {
-        return (context.renderer as any)?.currentFocusedEditor || null;
-      } catch {
-        return null;
-      }
-    }
-
-    function readPromptText(): string | null {
-      const editor = promptEditor();
-      if (editor && typeof editor.plainText === "string") return editor.plainText;
-      return null;
-    }
-
-    function writePromptText(text: string): boolean {
-      const editor = promptEditor();
-      if (!editor || typeof editor.setText !== "function") return false;
-      try {
-        editor.setText(text);
-        if (typeof editor.gotoBufferEnd === "function") editor.gotoBufferEnd();
-        return true;
-      } catch {
-        return false;
-      }
-    }
-
-    function composePrompt(base: string, addition: string): string {
-      const clean = String(addition || "").trim();
-      if (!clean) return base;
-      if (!base) return clean;
-      return base.replace(/\s+$/, "") + " " + clean;
-    }
-
-    let promptBase: string | null = null;
-    let promptDirty = false;
-    let promptWritten = "";
-
-    function resetPromptTracking() {
-      promptBase = null;
-      promptDirty = false;
-      promptWritten = "";
-    }
-
-    function setPromptLive(text: string) {
-      if (promptBase === null) {
-        promptBase = readPromptText();
-        if (promptBase === null) return;
-      }
-      const next = composePrompt(promptBase, text);
-      if (next === promptWritten) return;
-      if (writePromptText(next)) {
-        promptWritten = next;
-        promptDirty = true;
-      }
-    }
-
-    function restorePromptBase() {
-      if (promptDirty && promptBase !== null) writePromptText(promptBase);
-      promptDirty = false;
-      promptWritten = "";
-    }
-
-    function placeFinalTranscript(text: string): boolean {
-      const clean = String(text || "").trim();
-      if (!clean) {
-        restorePromptBase();
-        return true;
-      }
-      if (promptBase === null) promptBase = readPromptText();
-      const base = promptBase;
-      if (base === null) {
-        if (promptDirty) restorePromptBase();
-        return insertIntoPrompt(clean);
-      }
-      if (writePromptText(composePrompt(base, clean))) {
-        promptDirty = false;
-        promptWritten = "";
-        promptBase = null;
-        return true;
-      }
-      if (promptDirty) restorePromptBase();
-      promptBase = null;
-      return insertIntoPrompt(clean);
-    }
-
-    let autoStopTimer: any = null;
-    let streamToken = 0;
-    let streamEnabled = false;
-    let streamId: number | null = null;
-    let streamStartPromise: Promise<number | null> | null = null;
-    let streamPending: Buffer[] = [];
-    let streamError = false;
-
-    function enabledEntries() {
-      return enabledCodes().map((c) => {
-        const info = languageByCode(c);
-        return { code: c, pack: info ? info.pack : "en-ru-uk" };
-      });
-    }
-
-    async function startStreaming(token: number, language: string, entries: any[]): Promise<number | null> {
-      try {
-        await engine.prepare();
-        if (streamToken !== token || !streamEnabled) return null;
-        const started = await engine.startStream(language, entries, (ev: any) => {
-          if (streamToken !== token) return;
-          if (ev.event === "error") {
-            streamError = true;
-            return;
-          }
-          if (ev.event === "commit") {
-            setPromptLive(String(ev.text || ""));
-          }
-        });
-        if (streamToken !== token || !streamEnabled) {
-          engine.cancelStream(started.id);
-          return null;
-        }
-        streamId = started.id;
-        const queued = streamPending;
-        streamPending = [];
-        for (const chunk of queued) engine.streamPush(streamId, chunk);
-        return streamId;
-      } catch {
-        streamError = true;
-        streamPending = [];
-        return null;
-      }
-    }
-
-    function dropStreaming() {
-      streamToken += 1;
-      streamEnabled = false;
-      streamPending = [];
-      streamError = false;
-      if (streamId != null) {
-        try {
-          engine.cancelStream(streamId);
-        } catch {
-          // ignore
-        }
-      }
-      streamId = null;
-      streamStartPromise = null;
-    }
-
-    const recorder = new MicrophoneRecorder({
-      platform,
-      onUnexpectedExit: (message: string) => {
-        if (!state.recording) return;
-        if (autoStopTimer) {
-          clearTimeout(autoStopTimer);
-          autoStopTimer = null;
-        }
-        restorePromptBase();
-        resetPromptTracking();
-        dropStreaming();
-        setState((s: any) => {
-          s.recording = false;
-        });
-        stopWaveTimer();
-        showToast(t("recordingStopped", { error: message }), "error", 7000);
-      },
-      onPCM: (chunk: Buffer) => {
-        if (streamId != null) {
-          engine.streamPush(streamId, chunk);
-        } else if (streamEnabled && !streamError) {
-          streamPending.push(chunk);
-          let bytes = 0;
-          for (const buffered of streamPending) bytes += buffered.length;
-          while (bytes > 8 * 1024 * 1024 && streamPending.length > 1) {
-            const dropped = streamPending.shift();
-            bytes -= dropped ? dropped.length : 0;
-          }
-        }
-      },
-    });
 
     async function stopAndTranscribe() {
       if (!state.recording && !recorder.recording) return;
@@ -500,9 +339,6 @@ export default Plugin.define({
       try {
         pcm = await recorder.stopWithFallback();
       } catch (error: any) {
-        restorePromptBase();
-        resetPromptTracking();
-        dropStreaming();
         setState((s: any) => {
           s.transcribing = false;
         });
@@ -510,27 +346,7 @@ export default Plugin.define({
         showToast(t("recorderError", { error: errorText(error) }), "error", 7000);
         return;
       }
-
-      const sid = streamId;
-      const pendingStart = streamStartPromise;
-      const hadStreamError = streamError;
-      streamId = null;
-      streamStartPromise = null;
-      streamEnabled = false;
-      streamPending = [];
-
       if (!pcm || pcm.length < 1600) {
-        if (sid != null) {
-          try {
-            engine.cancelStream(sid);
-          } catch {
-            // ignore
-          }
-        }
-        streamToken += 1;
-        if (pendingStart) void pendingStart.catch(() => {});
-        restorePromptBase();
-        resetPromptTracking();
         setState((s: any) => {
           s.transcribing = false;
         });
@@ -538,42 +354,26 @@ export default Plugin.define({
         showToast(t("noSpeech"), "warning", 3000);
         return;
       }
-
-      let result: any = null;
-      if (sid != null && !hadStreamError) {
-        try {
-          result = await engine.finishStream(sid);
-        } catch {
-          result = null;
-        }
-      } else {
-        streamToken += 1;
-        if (pendingStart) void pendingStart.catch(() => {});
-      }
-      streamError = false;
-
       try {
-        if (!result) {
-          const wav = pcmToWav(pcm);
-          const audioB64 = wav.toString("base64");
-          await engine.prepare();
-          const language = settings.active;
-          const entries = enabledEntries();
-          result = await engine.transcribeBase64(audioB64, language, entries);
-        }
+        const wav = pcmToWav(pcm);
+        const audioB64 = wav.toString("base64");
+        await engine.prepare();
+        const language = settings.active;
+        const entries = enabledCodes().map((c) => {
+          const info = languageByCode(c);
+          return { code: c, pack: info ? info.pack : "en-ru-uk" };
+        });
+        const result = await engine.transcribeBase64(audioB64, language, entries);
         setState((s: any) => {
           s.transcribing = false;
         });
         stopWaveTimer();
         const text = String(result?.text || "").trim();
         if (!text) {
-          restorePromptBase();
-          resetPromptTracking();
           showToast(t("noSpeech"), "warning", 3000);
           return;
         }
-        if (!placeFinalTranscript(text)) {
-          resetPromptTracking();
+        if (!insertIntoPrompt(text)) {
           showToast(t("insertFailed"), "error", 6000);
           try {
             await context.ui.dialog.alert({ title: t("transcriptTitle"), message: text });
@@ -582,15 +382,11 @@ export default Plugin.define({
           }
         }
       } catch (error: any) {
-        restorePromptBase();
-        resetPromptTracking();
         setState((s: any) => {
           s.transcribing = false;
         });
         stopWaveTimer();
         showToast(t("transcribeError", { error: errorText(error) }), "error", 9000);
-      } finally {
-        streamToken += 1;
       }
     }
 
@@ -609,18 +405,6 @@ export default Plugin.define({
         });
         prepareEngine(false);
       }
-      const language = settings.active;
-      const entries = enabledEntries();
-      const singlePack = entries.length > 0 && new Set(entries.map((e) => e.pack)).size === 1;
-      streamToken += 1;
-      const token = streamToken;
-      streamId = null;
-      streamStartPromise = null;
-      streamPending = [];
-      streamError = false;
-      streamEnabled = singlePack;
-      resetPromptTracking();
-      promptBase = readPromptText();
       try {
         await recorder.start();
         setState((s: any) => {
@@ -630,7 +414,6 @@ export default Plugin.define({
         });
         ensureWaveTimer();
         showToast(t("recording", { key: shortcutLabel() }), "info", 2200);
-        if (singlePack) streamStartPromise = startStreaming(token, language, entries);
         if (autoStopTimer) clearTimeout(autoStopTimer);
         autoStopTimer = setTimeout(() => {
           autoStopTimer = null;
@@ -639,11 +422,6 @@ export default Plugin.define({
         if (autoStopTimer && typeof autoStopTimer.unref === "function") autoStopTimer.unref();
         if (!engine.isReady() && engine.status.stage !== "error") prepareEngine(false);
       } catch (error: any) {
-        streamToken += 1;
-        streamEnabled = false;
-        streamPending = [];
-        streamStartPromise = null;
-        resetPromptTracking();
         showToast(t("recorderError", { error: errorText(error) }), "error", 8000);
       }
     }
@@ -840,9 +618,6 @@ export default Plugin.define({
         autoStopTimer = null;
       }
       stopWaveTimer();
-      restorePromptBase();
-      resetPromptTracking();
-      dropStreaming();
       try {
         recorder.cancel();
       } catch {

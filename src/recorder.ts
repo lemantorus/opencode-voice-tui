@@ -59,7 +59,6 @@ export async function findRecorder(platform: string): Promise<RecorderSpec | nul
 export class MicrophoneRecorder {
   platform: string;
   onUnexpectedExit?: (message: string) => void;
-  onPCM?: (chunk: Buffer) => void;
   child: any = null;
   spec: RecorderSpec | null = null;
   chunks: Buffer[] = [];
@@ -68,10 +67,9 @@ export class MicrophoneRecorder {
   cancelled = false;
   stopResolve: ((pcm: Buffer) => void) | null = null;
 
-  constructor(options: { platform: string; onUnexpectedExit?: (message: string) => void; onPCM?: (chunk: Buffer) => void }) {
+  constructor(options: { platform: string; onUnexpectedExit?: (message: string) => void }) {
     this.platform = options.platform;
     this.onUnexpectedExit = options.onUnexpectedExit;
-    this.onPCM = options.onPCM;
   }
 
   get recording(): boolean {
@@ -100,16 +98,7 @@ export class MicrophoneRecorder {
     this.child = child;
     if (child.stdout) {
       child.stdout.on("data", (chunk: any) => {
-        if (this.child !== child) return;
-        const buf = Buffer.from(chunk);
-        this.chunks.push(buf);
-        if (this.onPCM) {
-          try {
-            this.onPCM(buf);
-          } catch {
-            // ignore listener errors
-          }
-        }
+        if (this.child === child) this.chunks.push(Buffer.from(chunk));
       });
     }
     if (child.stderr) {
