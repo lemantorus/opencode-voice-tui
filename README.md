@@ -5,7 +5,7 @@
 
 Local speech-to-text dictation for **OpenCode TUI**, powered by [TinyASR](https://github.com/dkaraush/tinyasr).
 
-Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcribed text lands directly in the active prompt. A compact `🎙 EN` status pill sits in the prompt footer; while recording it turns into a live animated dotted waveform with an elapsed timer. No cloud, no API keys, no audio leaves your machine.
+Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcribed text lands directly in the active prompt. A compact `🎙 AUTO` status pill sits in the prompt footer; while recording it turns into a live animated dotted waveform with an elapsed timer. No cloud, no API keys, no audio leaves your machine.
 
 ![OpenCode TUI with voice status in the prompt footer](docs/screenshots/tui-idle.png)
 
@@ -74,7 +74,7 @@ With options:
 - Network access on first run (downloads `tinyasr` and the `en-ru-uk` model, ~33 MB).
 - Either [`uv`](https://docs.astral.sh/uv/) (recommended) or Python 3.12+ with `venv`/`pip`. `uv` is searched in `PATH`, `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
 
-First-time preparation takes 10–60 seconds; later starts take about a second. The footer switches from `🎙 …` to `🎙 EN` (or `🎙 RU`) once TinyASR is ready.
+First-time preparation takes 10–60 seconds; later starts take about a second. The footer switches from `🎙 …` to `🎙 AUTO` (or `🎙 EN` / `🎙 RU` when a single language is pinned) once TinyASR is ready.
 
 ## Use
 
