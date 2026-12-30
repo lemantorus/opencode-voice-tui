@@ -124,7 +124,7 @@ export class TinyAsrEngine {
     this.platform = p;
     this.model = typeof this.options.model === "string" && this.options.model.trim() ? this.options.model.trim() : MODEL_ID;
     const t = Number(this.options.threads);
-    this.threads = Number.isFinite(t) ? Math.max(1, Math.min(16, Math.floor(t))) : 4;
+    this.threads = Number.isFinite(t) && t > 0 ? Math.max(1, Math.min(16, Math.floor(t))) : 0;
     this.status = {
       stage: "idle",
       error: "",
@@ -430,16 +430,18 @@ export class TinyAsrEngine {
 
   async _startWorker(python: any, gen: number) {
     this._update({ stage: "starting", error: "", detail: "Starting TinyASR worker…" });
+    const workerEnv: Record<string, string> = {
+      ...process.env,
+      PYTHONUNBUFFERED: "1",
+      PYTHONIOENCODING: "utf-8",
+      HF_HUB_DISABLE_TELEMETRY: "1",
+      VOICE_TINYASR_MODEL: this.model,
+      VOICE_MODEL_DIR: this.dataDir.replace(/[\\/]+$/, "") + "/models",
+    };
+    if (this.threads > 0) workerEnv.VOICE_TINYASR_THREADS = String(this.threads);
+    else delete workerEnv.VOICE_TINYASR_THREADS;
     const child = spawn(python.program, [...(python.args || []), "-u", "-c", HELPER_SOURCE], {
-      env: {
-        ...process.env,
-        PYTHONUNBUFFERED: "1",
-        PYTHONIOENCODING: "utf-8",
-        HF_HUB_DISABLE_TELEMETRY: "1",
-        VOICE_TINYASR_MODEL: this.model,
-        VOICE_TINYASR_THREADS: String(this.threads),
-        VOICE_MODEL_DIR: this.dataDir.replace(/[\\/]+$/, "") + "/models",
-      },
+      env: workerEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     if (child.stdin) child.stdin.on("error", () => {});

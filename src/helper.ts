@@ -170,9 +170,11 @@ def ensure_model(pack):
         if not (os.path.isfile(path) and os.path.getsize(path) > 1024 * 1024):
             path = download_pack(pack)
     try:
-        threads = int(os.environ.get("VOICE_TINYASR_THREADS", "4") or "4")
+        threads = int(os.environ.get("VOICE_TINYASR_THREADS", "") or "0")
     except Exception:
-        threads = 4
+        threads = 0
+    if threads <= 0:
+        threads = max(1, min(8, os.cpu_count() or 4))
     threads = max(1, min(threads, 16))
     model = tinyasr.Model(str(path), threads=threads)
     loaded[pack] = model
@@ -401,6 +403,11 @@ def main():
     except Exception as exc:
         emit({"type": "fatal", "error": "Cannot import tinyasr: %s: %s" % (type(exc).__name__, exc)})
         return
+    try:
+        if pack_installed(MODEL_ID):
+            ensure_model(MODEL_ID)
+    except Exception:
+        pass
     try:
         emit({"type": "ready", "model": "multi", "languages": [], "python": "%d.%d.%d" % (sys.version_info[0], sys.version_info[1], sys.version_info[2]), "installed": installed_packs()})
     except Exception as exc:
