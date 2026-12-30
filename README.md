@@ -7,6 +7,8 @@ Local speech-to-text dictation for **OpenCode TUI**, powered by [TinyASR](https:
 
 Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcribed text lands directly in the active prompt. The shortcut is configurable via `/voice-shortcut` (Alt+M, Alt+V, Alt+Space, Ctrl+M, Ctrl+Shift+M, Ctrl+Alt+M). A compact `🎙 AUTO` status pill sits in the prompt footer; while recording it turns into a live animated dotted waveform with an elapsed timer. No cloud, no API keys, no audio leaves your machine.
 
+![OpenCode Voice demo — Desktop composer, Settings, and TUI /voice → transcript](docs/demo.gif)
+
 ![OpenCode TUI with voice status in the prompt footer](docs/screenshots/tui-idle.png)
 
 ![OpenCode TUI recording with animated waveform and timer](docs/screenshots/tui-recording.png)
@@ -18,7 +20,7 @@ Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcri
 - **Toggle dictation** — `Alt+M` by default, `/voice`, or palette command **Voice: Start / stop dictation**. Use `/voice-shortcut` (palette **Voice: Set keyboard shortcut**) to pick another key combination; the choice is persisted in plugin storage and rebinds the global layer.
 - **Live animated waveform** — the prompt footer status switches from `🎙 EN` to an animated braille dotted waveform with elapsed timer while recording, then an animated wave while transcribing.
 - **Insert at cursor** — transcribed text is delivered to the focused prompt as a paste event, on the home/new-session screen and inside sessions.
-- **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, ~30× realtime on a laptop CPU. No GPU required.
+- **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, 4 CPU threads by default and preloaded at worker startup. No GPU required.
 - **73 languages & mixed speech** — all 38 TinyASR model packs are selectable; add/remove languages via `/voice-languages` (with search), active language via `/voice-language`. English and Russian are enabled by default. The default active mode is **Auto (detect)**: each recording is transcribed in every enabled language and Russian + English words are merged by timestamps, so mixed Russian/English speech works in one clip. You can pin one language if you prefer.
   - `/voice-language` — pick Auto (detect), English, Русский or another enabled language.
   - `/voice-languages` — toggle which languages are enabled.
