@@ -86,6 +86,47 @@ const MESSAGES: Record<string, Record<string, string>> = {
   },
 };
 
+const BRAILLE_BITS = [
+  [0x01, 0x08],
+  [0x02, 0x10],
+  [0x04, 0x20],
+  [0x40, 0x80],
+];
+
+function waveformText(phase: number, mode: string, cells: number): string {
+  const count = Math.max(4, cells || 12);
+  const rows = 4;
+  const speed = mode === "transcribing" ? 1.55 : 1.0;
+  const t = phase * 0.43 * speed;
+  const energy = mode === "transcribing" ? 0.62 : 0.5;
+  let out = "";
+  for (let c = 0; c < count; c++) {
+    let mask = 0;
+    for (let col = 0; col < 2; col++) {
+      const x = (c * 2 + col + 0.5) / (count * 2);
+      const env = Math.pow(Math.sin(Math.PI * x), 0.65);
+      const w =
+        Math.sin(x * 7.4 - t * 2.0) * 1.1 +
+        Math.sin(x * 3.1 + t * 1.15 + 0.6) * 0.62 +
+        Math.sin(x * 12.5 + t * 0.7) * 0.18;
+      const y = 1.5 + env * energy * 2.0 * w;
+      const r0 = Math.max(0, Math.min(rows - 1, Math.round(y)));
+      mask |= BRAILLE_BITS[r0][col];
+      if (env > 0.55 && (mode === "transcribing" || Math.abs(w) > 0.55)) {
+        const r1 = Math.max(0, Math.min(rows - 1, r0 + (w >= 0 ? -1 : 1)));
+        if (r1 !== r0) mask |= BRAILLE_BITS[r1][col];
+      }
+    }
+    out += String.fromCharCode(0x2800 + mask);
+  }
+  return out;
+}
+
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
 function languageInfo(code: string) {
   return LANGUAGES.find((l) => l.code === code) || LANGUAGES[0];
 }
@@ -148,8 +189,32 @@ export default Plugin.define({
         engineDetail: "",
         model: MODEL_ID,
         pythonVersion: "",
+        tick: 0,
+        recordStartedAt: 0,
       },
     });
+
+    let waveTimer: any = null;
+    function ensureWaveTimer() {
+      if (waveTimer) return;
+      waveTimer = setInterval(() => {
+        if (!state.recording && !state.transcribing) {
+          clearInterval(waveTimer);
+          waveTimer = null;
+          return;
+        }
+        setState((s: any) => {
+          s.tick = (Number(s.tick) || 0) + 1;
+        });
+      }, 90);
+      if (waveTimer && typeof waveTimer.unref === "function") waveTimer.unref();
+    }
+    function stopWaveTimer() {
+      if (waveTimer) {
+        clearInterval(waveTimer);
+        waveTimer = null;
+      }
+    }
 
     function showToast(message: string, variant = "info", duration = 3000) {
       try {
@@ -199,6 +264,7 @@ export default Plugin.define({
         setState((s: any) => {
           s.recording = false;
         });
+        stopWaveTimer();
         showToast(t("recordingStopped", { error: message }), "error", 7000);
       },
     });
@@ -226,6 +292,7 @@ export default Plugin.define({
         s.recording = false;
         s.transcribing = true;
       });
+      ensureWaveTimer();
       let pcm: Buffer;
       try {
         pcm = await recorder.stopWithFallback();
@@ -233,6 +300,7 @@ export default Plugin.define({
         setState((s: any) => {
           s.transcribing = false;
         });
+        stopWaveTimer();
         showToast(t("recorderError", { error: errorText(error) }), "error", 7000);
         return;
       }
@@ -240,6 +308,7 @@ export default Plugin.define({
         setState((s: any) => {
           s.transcribing = false;
         });
+        stopWaveTimer();
         showToast(t("noSpeech"), "warning", 3000);
         return;
       }
@@ -252,6 +321,7 @@ export default Plugin.define({
         setState((s: any) => {
           s.transcribing = false;
         });
+        stopWaveTimer();
         const text = String(result?.text || "").trim();
         if (!text) {
           showToast(t("noSpeech"), "warning", 3000);
@@ -269,6 +339,7 @@ export default Plugin.define({
         setState((s: any) => {
           s.transcribing = false;
         });
+        stopWaveTimer();
         showToast(t("transcribeError", { error: errorText(error) }), "error", 9000);
       }
     }
@@ -292,7 +363,10 @@ export default Plugin.define({
         await recorder.start();
         setState((s: any) => {
           s.recording = true;
+          s.recordStartedAt = Date.now();
+          s.tick = 0;
         });
+        ensureWaveTimer();
         showToast(t("recording", { key: TOGGLE_KEY }), "info", 2200);
         if (autoStopTimer) clearTimeout(autoStopTimer);
         autoStopTimer = setTimeout(() => {
@@ -365,11 +439,17 @@ export default Plugin.define({
 
     function StatusPill() {
       const label = () => {
-        if (state.recording) return t("statusRec");
-        if (state.transcribing) return t("statusTranscribing");
+        if (state.recording) {
+          const wave = waveformText(Number(state.tick) || 0, "recording", 10);
+          return `${wave} ${formatElapsed(Date.now() - Number(state.recordStartedAt || Date.now()))}`;
+        }
+        if (state.transcribing) {
+          const wave = waveformText(Number(state.tick) || 0, "transcribing", 10);
+          return `${wave} ${t("statusTranscribing")}`;
+        }
         if (state.engineStage === "error") return t("statusError");
         if (state.engineStage !== "ready") return t("statusPreparing");
-        return `${t("statusVoice")} · ${languageInfo(settings.active).short}`;
+        return `🎙 ${languageInfo(settings.active).short}`;
       };
       const color = () => {
         if (state.recording) return "#ef4444";
@@ -437,6 +517,7 @@ export default Plugin.define({
         clearTimeout(autoStopTimer);
         autoStopTimer = null;
       }
+      stopWaveTimer();
       try {
         recorder.cancel();
       } catch {

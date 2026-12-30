@@ -1,27 +1,44 @@
 # OpenCode Voice TUI
 
+[![GitHub](https://img.shields.io/github/license/lemantorus/opencode-voice-tui)](LICENSE)
+[![OpenCode TUI](https://img.shields.io/badge/OpenCode%20TUI-2.5%2B-blue)](https://opencode.ai)
+
 Local speech-to-text dictation for **OpenCode TUI**, powered by [TinyASR](https://github.com/dkaraush/tinyasr).
 
-Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcribed text lands directly in the active prompt. No cloud, no API keys, no audio leaves your machine.
+Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcribed text lands directly in the active prompt. A compact `🎙 EN` status pill sits in the prompt footer; while recording it turns into a live animated dotted waveform with an elapsed timer. No cloud, no API keys, no audio leaves your machine.
 
-- **Local TinyASR** — quantized int4 model, CPU only, ~30× realtime on a laptop CPU.
-- **Languages** — English (US), Русский and optionally Українська from the `en-ru-uk` TinyASR model. English and Russian are enabled by default; Ukrainian is off by default and can be turned on with `/voice-languages`.
-- **Works in the prompt** — inserts text as a paste at the cursor; works on the home/new-session screen and inside sessions.
-- **Survives OpenCode updates** — a normal OpenCode TUI plugin (`./tui` export, `@opencode/plugin/tui` API). No patching of OpenCode.
-- **Self-contained runtime** — on first run creates an isolated Python 3.12 environment in `~/.local/share/opencode-voice-tui` and installs `tinyasr` there. No global `pip install`, no files written to your project.
-- **Live status** — footer status shows `voice · EN` when ready, `● REC` while recording and `voice …` while transcribing.
+![OpenCode TUI with voice status in the prompt footer](docs/screenshots/tui-idle.png)
+
+![OpenCode TUI recording with animated waveform and timer](docs/screenshots/tui-recording.png)
+
+![Transcribed text inserted into the prompt](docs/screenshots/tui-transcript.png)
+
+## Features
+
+- **Toggle dictation** — `Alt+M`, `/voice`, or palette command **Voice: Start / stop dictation**.
+- **Live animated waveform** — the prompt footer status switches from `🎙 EN` to an animated braille dotted waveform with elapsed timer while recording, then an animated wave while transcribing.
+- **Insert at cursor** — transcribed text is delivered to the focused prompt as a paste event, on the home/new-session screen and inside sessions.
+- **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, ~30× realtime on a laptop CPU. No GPU required.
+- **Languages** — English (US), Русский and optionally Українська. English and Russian are enabled by default; Ukrainian is off until you enable it.
+  - `/voice-language` — pick the active language.
+  - `/voice-languages` — toggle which languages are enabled.
+  - `/voice` — start/stop recording.
+- **Self-contained runtime** — first run creates an isolated Python 3.12 environment in `~/.local/share/opencode-voice-tui`, installs `tinyasr` there and downloads the ~33 MB model. No global `pip install`, no files written to your project.
+- **Survives OpenCode updates** — a normal OpenCode TUI plugin (`./tui` export, `@opencode/plugin/tui`, OpenTUI `renderer.keyInput.processPaste`). No patching of OpenCode.
+
+> Desktop note: the [OpenCode Voice Desktop](https://github.com/lemantorus/opencode-voice-desktop) plugin puts a minimalist mic icon in the composer toolbar with both **hold-to-talk** and **click-to-toggle** modes plus the mobile-style recording bar. A terminal has no pointer press/release, so this TUI plugin uses toggle mode via `Alt+M` / `/voice`.
 
 ## Install
 
-### From GitHub (after publishing this repository)
+### From GitHub
 
 ```sh
-opencode plugin add github:<your-user>/opencode-voice-tui
+opencode plugin add github:lemantorus/opencode-voice-tui
 ```
 
 A plugin configured in `opencode.json(c)` that exposes a TUI part is loaded automatically by the CLI.
 
-### Or point `cli.json` at the folder
+### Or add the folder to `cli.json`
 
 ```jsonc
 // ~/.config/opencode/cli.json
@@ -30,7 +47,7 @@ A plugin configured in `opencode.json(c)` that exposes a TUI part is loaded auto
 }
 ```
 
-Local clones discovered under `~/.config/opencode/plugins/` work too. If you want plugin options:
+With options:
 
 ```jsonc
 // ~/.config/opencode/cli.json
@@ -49,30 +66,30 @@ Local clones discovered under `~/.config/opencode/plugins/` work too. If you wan
 
 ### Requirements
 
-- OpenCode CLI/TUI `2.5+` (tested on `2.5.1`).
-- A working microphone and one of:
+- OpenCode CLI/TUI `2.5+` (tested on `2.5.1`; latest is `2.7.0`).
+- A working microphone and one recorder:
   - **Linux:** `parec` (PulseAudio/PipeWire; package `pulseaudio-utils`), `arecord` (ALSA; `alsa-utils`) or `ffmpeg` with PulseAudio input;
   - **macOS:** `ffmpeg` (AVFoundation input `:0`) or `sox`; grant microphone access to your terminal;
-  - **Windows:** microphone recording is not implemented in this version (the plugin will show a clear error).
-- Network access on first run (downloads `tinyasr` and the ~33 MB `en-ru-uk` model).
+  - **Windows:** microphone recording is not implemented in this version (the plugin shows a clear error).
+- Network access on first run (downloads `tinyasr` and the `en-ru-uk` model, ~33 MB).
 - Either [`uv`](https://docs.astral.sh/uv/) (recommended) or Python 3.12+ with `venv`/`pip`. `uv` is searched in `PATH`, `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
 
-First-time preparation usually takes 10–60 seconds; later starts take about a second. The footer changes to `voice · EN` (or `voice · RU`) once TinyASR is ready.
+First-time preparation takes 10–60 seconds; later starts take about a second. The footer switches from `🎙 …` to `🎙 EN` (or `🎙 RU`) once TinyASR is ready.
 
 ## Use
 
 | Action | How |
 |---|---|
-| Start / stop dictation | `Alt+M`, `/voice`, or palette command **Voice: Start / stop dictation** |
-| Choose active language | `/voice-language` or palette command **Voice: Select language** |
-| Enable / disable languages | `/voice-languages` or palette command **Voice: Configure languages** |
-| Prepare / retry TinyASR | Palette command **Voice: Prepare TinyASR** |
+| Start / stop dictation | `Alt+M`, `/voice`, or palette **Voice: Start / stop dictation** |
+| Choose active language | `/voice-language` or palette **Voice: Select language** |
+| Enable / disable languages | `/voice-languages` or palette **Voice: Configure languages** |
+| Prepare / retry TinyASR | Palette **Voice: Prepare TinyASR** |
 
-While recording the footer status shows `● REC` (red) and a short toast reminds you to press `Alt+M` again. While transcribing it shows `voice …`. When done, the text is inserted at the cursor in the prompt. If insertion is unavailable, the transcript opens in an alert dialog.
+While recording the footer shows an animated braille waveform in red with an elapsed timer and a toast reminds you to press `Alt+M` again. While transcribing it shows an animated wave in yellow. When done, the text is inserted at the cursor in the prompt. If insertion is unavailable, the transcript opens in an alert dialog.
 
 ### Languages
 
-Defaults: `English (US)` and `Русский` enabled, active language chosen from `LANG`/`LC_ALL` (Russian locale → Русский, otherwise English). `Українська` is available but disabled by default. Use `/voice-languages` to toggle languages; at least one must stay enabled. Enabled languages and the active language are persisted through OpenCode's plugin storage and synchronized across TUI instances.
+Defaults: `English (US)` and `Русский` enabled; active language chosen from `LANG`/`LC_ALL` (Russian locale → Русский, otherwise English). `Українська` is available but disabled by default. Use `/voice-languages` to toggle languages; at least one must stay enabled. Enabled languages and the active language are persisted through OpenCode's plugin storage and synchronised across TUI instances.
 
 ## Configuration (optional)
 
@@ -91,21 +108,21 @@ Managed files:
 
 ## Privacy
 
-- Microphone audio is recorded locally by `parec`/`arecord`/`ffmpeg`/`sox`, converted to a 16 kHz mono WAV, sent as base64 to a local Python child process over stdin, written to a temporary file there, transcribed and deleted immediately. Nothing is uploaded.
+- Microphone audio is recorded locally by `parec`/`arecord`/`ffmpeg`/`sox`, converted to 16 kHz mono WAV in memory, sent as base64 to a local Python child process over stdin, written to a temporary file there, transcribed and deleted immediately. Nothing is uploaded.
 - Network is used only to install `tinyasr` dependencies and download the TinyASR model on first run.
 - The plugin writes nothing into your project workspace.
 
 ## How it works
 
 - **`src/tui.tsx`** — `@opencode/plugin/tui` entry (`./tui` export):
-  - `context.keymap.layer` commands (`voice-tui.toggle` bound to `alt+m`, `/voice`, `/voice-language`, `/voice-languages`, prepare),
-  - footer slot `prompt.footer.status` with reactive status,
+  - `context.keymap.layer` with `voice-tui.toggle` (bound to `alt+m`, `/voice`), `voice-tui.language`, `voice-tui.languages`, `voice-tui.prepare`,
+  - `prompt.footer.status` slot rendering a reactive status component with the animated braille waveform and timer,
   - prompt insertion via OpenTUI's `renderer.keyInput.processPaste` (emits a normal paste event to the focused editor),
   - settings/state via `context.storage.store` and `context.storage.memory`.
-- **`src/engine.ts`** — TinyASR runtime manager: finds/bootstraps Python with `tinyasr`, keeps one worker process alive with the model loaded, sends base64 WAV audio, parses JSON responses.
-- **`src/recorder.ts`** — cross-platform microphone recorder wrapper (raw 16 kHz mono PCM → WAV header).
+- **`src/engine.ts`** — TinyASR runtime manager: finds or bootstraps Python with `tinyasr`, keeps one worker process alive with the model loaded, sends base64 WAV audio, parses JSON responses.
+- **`src/recorder.ts`** — recorder wrapper (raw 16 kHz mono PCM → WAV header).
 - **`src/helper.ts`** — embedded Python worker source (line-delimited JSON, text + word timestamps).
-- **`package.json`** — package with `./tui` export.
+- **`docs/screenshots/`** — real terminal screenshots captured from OpenCode TUI with the plugin.
 
 Tested on Linux with OpenCode CLI/TUI `2.5.1` (Bun runtime, OpenTUI). macOS capture (`ffmpeg`/`sox`) is implemented but was not tested in this environment; Windows microphone capture is not implemented.
 
@@ -119,7 +136,7 @@ opencode plugin add /absolute/path/to/opencode-voice-tui
 opencode
 ```
 
-The plugin's own runtime errors are shown as toasts; OpenCode logs live in `~/.local/share/opencode/log/opencode.log` (or `$XDG_DATA_HOME/opencode/log/opencode.log`).
+Plugin runtime errors are shown as toasts; OpenCode logs live in `~/.local/share/opencode/log/opencode.log` (or `$XDG_DATA_HOME/opencode/log/opencode.log`).
 
 ## Troubleshooting
 
@@ -128,8 +145,8 @@ The plugin's own runtime errors are shown as toasts; OpenCode logs live in `~/.l
 | `Microphone error: parec exited right after starting` | No sound server connection. Check PulseAudio/PipeWire is running; try `arecord`/`ffmpeg`, or install `pulseaudio-utils`. |
 | `No microphone recorder available` | Install `parec`/`arecord`/`ffmpeg` (Linux) or `ffmpeg`/`sox` (macOS). |
 | `Could not prepare TinyASR…` | Install `uv` (`curl -LsSf https://astral.sh/uv/install.sh \| sh`) or Python 3.12+. Run **Voice: Prepare TinyASR** again. |
-| `voice !` in footer | TinyASR failed to start; run **Voice: Prepare TinyASR** to retry and watch the toast for details. |
-| `Alt+M` does nothing | Some terminals/tmux swallow `Alt`; use `/voice` or the command palette command instead. |
+| `🎙 !` in footer / no ready status | TinyASR failed to start; run **Voice: Prepare TinyASR** and watch the toast for details. |
+| `Alt+M` does nothing | Some terminals/tmux swallow `Alt`; use `/voice` or the command palette. |
 | Language missing | Run `/voice-languages` and enable it. |
 
 ## Credits & license

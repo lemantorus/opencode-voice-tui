@@ -1,6 +1,6 @@
 {
   "name": "opencode-voice-tui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local speech-to-text dictation for OpenCode TUI, powered by TinyASR",
   "license": "MIT",
   "type": "module",
@@ -19,6 +19,7 @@
   },
   "files": [
     "src",
+    "docs",
     "README.md",
     "LICENSE"
   ],
@@ -29,5 +30,13 @@
     "@opentui/core": ">=0.8.0",
     "@opentui/solid": ">=0.8.0",
     "solid-js": ">=1.9.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lemantorus/opencode-voice-tui.git"
+  },
+  "homepage": "https://github.com/lemantorus/opencode-voice-tui#readme",
+  "bugs": {
+    "url": "https://github.com/lemantorus/opencode-voice-tui/issues"
   }
 }
