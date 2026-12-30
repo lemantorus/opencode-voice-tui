@@ -381,7 +381,6 @@ export default Plugin.define({
     }
 
     context.ui.slot({ append: "prompt.footer.status", render: () => <StatusPill /> });
-    context.ui.slot({ append: "home.footer.status", render: () => <StatusPill /> });
 
     context.keymap.layer(() => ({
       mode: "global",

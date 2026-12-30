@@ -99,7 +99,7 @@ Managed files:
 
 - **`src/tui.tsx`** — `@opencode/plugin/tui` entry (`./tui` export):
   - `context.keymap.layer` commands (`voice-tui.toggle` bound to `alt+m`, `/voice`, `/voice-language`, `/voice-languages`, prepare),
-  - footer slots `prompt.footer.status` and `home.footer.status` with reactive status,
+  - footer slot `prompt.footer.status` with reactive status,
   - prompt insertion via OpenTUI's `renderer.keyInput.processPaste` (emits a normal paste event to the focused editor),
   - settings/state via `context.storage.store` and `context.storage.memory`.
 - **`src/engine.ts`** — TinyASR runtime manager: finds/bootstraps Python with `tinyasr`, keeps one worker process alive with the model loaded, sends base64 WAV audio, parses JSON responses.
