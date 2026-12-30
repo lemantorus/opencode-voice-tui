@@ -5,7 +5,7 @@
 
 Local speech-to-text dictation for **OpenCode TUI**, powered by [TinyASR](https://github.com/dkaraush/tinyasr).
 
-Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcribed text lands directly in the active prompt. A compact `🎙 AUTO` status pill sits in the prompt footer; while recording it turns into a live animated dotted waveform with an elapsed timer. No cloud, no API keys, no audio leaves your machine.
+Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcribed text lands directly in the active prompt. The shortcut is configurable via `/voice-shortcut` (Alt+M, Alt+V, Alt+Space, Ctrl+M, Ctrl+Shift+M, Ctrl+Alt+M). A compact `🎙 AUTO` status pill sits in the prompt footer; while recording it turns into a live animated dotted waveform with an elapsed timer. No cloud, no API keys, no audio leaves your machine.
 
 ![OpenCode TUI with voice status in the prompt footer](docs/screenshots/tui-idle.png)
 
@@ -15,13 +15,14 @@ Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcri
 
 ## Features
 
-- **Toggle dictation** — `Alt+M`, `/voice`, or palette command **Voice: Start / stop dictation**.
+- **Toggle dictation** — `Alt+M` by default, `/voice`, or palette command **Voice: Start / stop dictation**. Use `/voice-shortcut` (palette **Voice: Set keyboard shortcut**) to pick another key combination; the choice is persisted in plugin storage and rebinds the global layer.
 - **Live animated waveform** — the prompt footer status switches from `🎙 EN` to an animated braille dotted waveform with elapsed timer while recording, then an animated wave while transcribing.
 - **Insert at cursor** — transcribed text is delivered to the focused prompt as a paste event, on the home/new-session screen and inside sessions.
 - **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, ~30× realtime on a laptop CPU. No GPU required.
 - **73 languages & mixed speech** — all 38 TinyASR model packs are selectable; add/remove languages via `/voice-languages` (with search), active language via `/voice-language`. English and Russian are enabled by default. The default active mode is **Auto (detect)**: each recording is transcribed in every enabled language and Russian + English words are merged by timestamps, so mixed Russian/English speech works in one clip. You can pin one language if you prefer.
   - `/voice-language` — pick Auto (detect), English, Русский or another enabled language.
   - `/voice-languages` — toggle which languages are enabled.
+  - `/voice-shortcut` — choose a different keyboard shortcut for start/stop.
   - `/voice` — start/stop recording.
 - **Self-contained runtime** — first run creates an isolated Python 3.12 environment in `~/.local/share/opencode-voice-tui`, installs `tinyasr` there and downloads the ~33 MB model. No global `pip install`, no files written to your project.
 - **Survives OpenCode updates** — a normal OpenCode TUI plugin (`./tui` export, `@opencode/plugin/tui`, OpenTUI `renderer.keyInput.processPaste`). No patching of OpenCode.
@@ -80,7 +81,8 @@ First-time preparation takes 10–60 seconds; later starts take about a second. 
 
 | Action | How |
 |---|---|
-| Start / stop dictation | `Alt+M`, `/voice`, or palette **Voice: Start / stop dictation** |
+| Start / stop dictation | `Alt+M` (configurable), `/voice`, or palette **Voice: Start / stop dictation** |
+| Change shortcut | `/voice-shortcut` or palette **Voice: Set keyboard shortcut** |
 | Choose active language | `/voice-language` or palette **Voice: Select language** |
 | Enable / disable languages | `/voice-languages` or palette **Voice: Configure languages** |
 | Prepare / retry TinyASR | Palette **Voice: Prepare TinyASR** |
@@ -115,7 +117,7 @@ Managed files:
 ## How it works
 
 - **`src/tui.tsx`** — `@opencode/plugin/tui` entry (`./tui` export):
-  - `context.keymap.layer` with `voice-tui.toggle` (bound to `alt+m`, `/voice`), `voice-tui.language`, `voice-tui.languages`, `voice-tui.prepare`,
+  - `context.keymap.layer` with `voice-tui.toggle` (bound to the configurable shortcut, default `alt+m`, `/voice`), `voice-tui.language`, `voice-tui.languages`, `voice-tui.shortcut`, `voice-tui.prepare`,
   - `prompt.footer.status` slot rendering a reactive status component with the animated braille waveform and timer,
   - prompt insertion via OpenTUI's `renderer.keyInput.processPaste` (emits a normal paste event to the focused editor),
   - settings/state via `context.storage.store` and `context.storage.memory`.
@@ -146,7 +148,7 @@ Plugin runtime errors are shown as toasts; OpenCode logs live in `~/.local/share
 | `No microphone recorder available` | Install `parec`/`arecord`/`ffmpeg` (Linux) or `ffmpeg`/`sox` (macOS). |
 | `Could not prepare TinyASR…` | Install `uv` (`curl -LsSf https://astral.sh/uv/install.sh \| sh`) or Python 3.12+. Run **Voice: Prepare TinyASR** again. |
 | `🎙 !` in footer / no ready status | TinyASR failed to start; run **Voice: Prepare TinyASR** and watch the toast for details. |
-| `Alt+M` does nothing | Some terminals/tmux swallow `Alt`; use `/voice` or the command palette. |
+| `Alt+M` does nothing | Some terminals/tmux swallow `Alt`; run `/voice-shortcut` to pick another binding, or use `/voice` / the command palette. |
 | Language missing | Run `/voice-languages` and enable it. |
 
 ## Credits & license

@@ -22,7 +22,15 @@ const LANGUAGES = CATALOG_LANGUAGES.map((l) => ({
 }));
 const AUTO_LANGUAGE = { code: "auto", label: "Auto (detect)", short: "AUTO", native: "Auto" };
 const DEFAULT_ENABLED = ["en", "ru"];
-const TOGGLE_KEY = "Alt+M";
+const DEFAULT_SHORTCUT = "alt+m";
+const SHORTCUTS = [
+  { value: "alt+m", label: "Alt+M" },
+  { value: "alt+v", label: "Alt+V" },
+  { value: "alt+space", label: "Alt+Space" },
+  { value: "ctrl+m", label: "Ctrl+M" },
+  { value: "ctrl+shift+m", label: "Ctrl+Shift+M" },
+  { value: "ctrl+alt+m", label: "Ctrl+Alt+M" },
+];
 const MAX_RECORD_MS = 300000;
 
 const MESSAGES: Record<string, Record<string, string>> = {
@@ -53,6 +61,11 @@ const MESSAGES: Record<string, Record<string, string>> = {
     cmdLanguage: "Voice: Select language",
     cmdLanguages: "Voice: Configure languages",
     cmdPrepare: "Voice: Prepare TinyASR",
+    cmdShortcut: "Voice: Set keyboard shortcut",
+    cmdShortcutDesc: "Choose the key combination that starts and stops dictation",
+    chooseShortcut: "Voice shortcut — press Enter to bind",
+    shortcutSet: "Voice shortcut: {{key}}",
+    activeShortcut: "current",
     preparing: "Preparing TinyASR runtime…",
     prepared: "TinyASR is ready.",
     prepareFailed: "TinyASR preparation failed: {{error}}",
@@ -85,6 +98,11 @@ const MESSAGES: Record<string, Record<string, string>> = {
     cmdLanguage: "Голос: выбрать язык",
     cmdLanguages: "Голос: настроить языки",
     cmdPrepare: "Голос: подготовить TinyASR",
+    cmdShortcut: "Голос: назначить горячую клавишу",
+    cmdShortcutDesc: "Выбрать комбинацию для запуска и остановки диктовки",
+    chooseShortcut: "Горячая клавиша голоса — нажмите Enter",
+    shortcutSet: "Горячая клавиша голоса: {{key}}",
+    activeShortcut: "текущая",
     preparing: "Подготовка окружения TinyASR…",
     prepared: "TinyASR готов.",
     prepareFailed: "Не удалось подготовить TinyASR: {{error}}",
@@ -166,8 +184,17 @@ export default Plugin.define({
 
     // Persisted settings (synced across TUI instances).
     const [settings, updateSettings] = context.storage.store("settings", {
-      initial: { active: "auto", enabled: [...DEFAULT_ENABLED], v: 2 },
+      initial: { active: "auto", enabled: [...DEFAULT_ENABLED], shortcut: DEFAULT_SHORTCUT, v: 3 },
     });
+
+    function shortcutBind(): string {
+      const value = String((settings as any).shortcut || DEFAULT_SHORTCUT);
+      return SHORTCUTS.some((s) => s.value === value) ? value : DEFAULT_SHORTCUT;
+    }
+    function shortcutLabel(): string {
+      const bind = shortcutBind();
+      return SHORTCUTS.find((s) => s.value === bind)?.label || bind;
+    }
 
     function enabledCodes(): string[] {
       const raw = Array.isArray(settings.enabled) ? settings.enabled : [];
@@ -178,16 +205,18 @@ export default Plugin.define({
     {
       const codes = enabledCodes();
       const valid = codes.length ? codes : [...DEFAULT_ENABLED];
-      const migrating = (settings as any).v !== 2;
+      const migrating = !(settings as any).v || Number((settings as any).v) < 2;
       let active = settings.active;
       if (migrating && valid.length > 1) active = "auto";
       else if (active !== "auto" && !valid.includes(active)) active = valid.length > 1 ? "auto" : valid[0];
       else if (active === "auto" && valid.length < 2) active = valid[0];
-      if (migrating || !codes.length || active !== settings.active || valid.join(",") !== codes.join(",")) {
+      const shortcut = SHORTCUTS.some((s) => s.value === (settings as any).shortcut) ? (settings as any).shortcut : DEFAULT_SHORTCUT;
+      if (migrating || !codes.length || active !== settings.active || valid.join(",") !== codes.join(",") || (settings as any).shortcut !== shortcut || (settings as any).v !== 3) {
         await updateSettings((draft: any) => {
           draft.enabled = valid;
           draft.active = active;
-          draft.v = 2;
+          draft.shortcut = shortcut;
+          draft.v = 3;
         });
       }
     }
@@ -384,7 +413,7 @@ export default Plugin.define({
           s.tick = 0;
         });
         ensureWaveTimer();
-        showToast(t("recording", { key: TOGGLE_KEY }), "info", 2200);
+        showToast(t("recording", { key: shortcutLabel() }), "info", 2200);
         if (autoStopTimer) clearTimeout(autoStopTimer);
         autoStopTimer = setTimeout(() => {
           autoStopTimer = null;
@@ -424,7 +453,7 @@ export default Plugin.define({
       const code = String(selected);
       await updateSettings((draft: any) => {
         draft.active = code;
-        draft.v = 2;
+        draft.v = 3;
       });
       showToast(t("languageSet", { language: languageInfo(code).label }), "success", 1800);
     }
@@ -461,10 +490,31 @@ export default Plugin.define({
           } else {
             draft.active = draft.enabled[0];
           }
-          draft.v = 2;
+          draft.v = 3;
         });
       }
       showToast(t("languagesSaved"), "success", 1800);
+    }
+
+    async function chooseShortcut() {
+      const current = shortcutBind();
+      const selected = await context.ui.dialog.select({
+        title: t("chooseShortcut"),
+        current,
+        options: SHORTCUTS.map((s) => ({
+          title: s.label,
+          value: s.value,
+          description: s.value === current ? t("activeShortcut") : undefined,
+        })),
+      });
+      if (!selected) return;
+      const code = String(selected);
+      if (!SHORTCUTS.some((s) => s.value === code)) return;
+      await updateSettings((draft: any) => {
+        draft.shortcut = code;
+        draft.v = 3;
+      });
+      showToast(t("shortcutSet", { key: shortcutLabel() }), "success", 2200);
     }
 
     function retryEngine() {
@@ -510,7 +560,7 @@ export default Plugin.define({
           title: t("cmdToggle"),
           description: t("cmdToggleDesc"),
           group: t("group"),
-          bind: "alt+m",
+          bind: shortcutBind(),
           palette: true,
           slash: { name: "voice" },
           run: async () => {
@@ -544,6 +594,17 @@ export default Plugin.define({
           palette: true,
           run: async () => {
             retryEngine();
+          },
+        },
+        {
+          id: "voice-tui.shortcut",
+          title: t("cmdShortcut"),
+          description: t("cmdShortcutDesc"),
+          group: t("group"),
+          palette: true,
+          slash: { name: "voice-shortcut" },
+          run: async () => {
+            await chooseShortcut();
           },
         },
       ],
