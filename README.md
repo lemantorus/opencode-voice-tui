@@ -19,8 +19,8 @@ Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcri
 - **Live animated waveform** — the prompt footer status switches from `🎙 EN` to an animated braille dotted waveform with elapsed timer while recording, then an animated wave while transcribing.
 - **Insert at cursor** — transcribed text is delivered to the focused prompt as a paste event, on the home/new-session screen and inside sessions.
 - **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, ~30× realtime on a laptop CPU. No GPU required.
-- **Languages** — English (US), Русский and optionally Українська. English and Russian are enabled by default; Ukrainian is off until you enable it.
-  - `/voice-language` — pick the active language.
+- **Languages & mixed speech** — English (US), Русский and optionally Українська. English and Russian are enabled by default; Ukrainian is off until you enable it. The default active mode is **Auto (detect)**: each recording is transcribed in every enabled language and Russian + English words are merged by timestamps, so mixed Russian/English speech works in one clip. You can pin one language if you prefer.
+  - `/voice-language` — pick Auto (detect), English, Русский or another enabled language.
   - `/voice-languages` — toggle which languages are enabled.
   - `/voice` — start/stop recording.
 - **Self-contained runtime** — first run creates an isolated Python 3.12 environment in `~/.local/share/opencode-voice-tui`, installs `tinyasr` there and downloads the ~33 MB model. No global `pip install`, no files written to your project.
@@ -89,7 +89,7 @@ While recording the footer shows an animated braille waveform in red with an ela
 
 ### Languages
 
-Defaults: `English (US)` and `Русский` enabled; active language chosen from `LANG`/`LC_ALL` (Russian locale → Русский, otherwise English). `Українська` is available but disabled by default. Use `/voice-languages` to toggle languages; at least one must stay enabled. Enabled languages and the active language are persisted through OpenCode's plugin storage and synchronised across TUI instances.
+Defaults: `English (US)` and `Русский` enabled; active language **Auto (detect)** when more than one language is enabled (existing single-language settings are migrated to Auto). `Українська` is available but disabled by default. In Auto mode every enabled language is tried and native-script words are merged by timestamp, so Russian and English can be mixed inside one recording; pure Russian or pure English clips return the clean result from that language. Use `/voice-languages` to toggle languages; at least one must stay enabled. Enabled languages and the active language are persisted through OpenCode's plugin storage and synchronised across TUI instances.
 
 ## Configuration (optional)
 
@@ -121,7 +121,7 @@ Managed files:
   - settings/state via `context.storage.store` and `context.storage.memory`.
 - **`src/engine.ts`** — TinyASR runtime manager: finds or bootstraps Python with `tinyasr`, keeps one worker process alive with the model loaded, sends base64 WAV audio, parses JSON responses.
 - **`src/recorder.ts`** — recorder wrapper (raw 16 kHz mono PCM → WAV header).
-- **`src/helper.ts`** — embedded Python worker source (line-delimited JSON, text + word timestamps).
+- **`src/helper.ts`** — embedded Python worker source (line-delimited JSON, text + word timestamps; Auto mode merges Russian/English native-script words by timestamp).
 - **`docs/screenshots/`** — real terminal screenshots captured from OpenCode TUI with the plugin.
 
 Tested on Linux with OpenCode CLI/TUI `2.5.1` (Bun runtime, OpenTUI). macOS capture (`ffmpeg`/`sox`) is implemented but was not tested in this environment; Windows microphone capture is not implemented.

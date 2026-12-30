@@ -17,6 +17,7 @@ const LANGUAGES = [
   { code: "ru", label: "Русский", short: "RU", native: "Русский" },
   { code: "uk", label: "Українська", short: "UK", native: "Українська" },
 ];
+const AUTO_LANGUAGE = { code: "auto", label: "Auto (detect)", short: "AUTO", native: "Auto" };
 const DEFAULT_ENABLED = ["en", "ru"];
 const TOGGLE_KEY = "Alt+M";
 const MAX_RECORD_MS = 300000;
@@ -34,6 +35,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
     noSpeech: "No speech detected.",
     transcribeError: "Transcription failed: {{error}}",
     insertFailed: "Could not insert text into the prompt.",
+    autoLanguage: "Auto (detect)",
     transcriptTitle: "Voice transcription",
     languageSet: "Voice language: {{language}}",
     chooseLanguage: "Voice language",
@@ -65,6 +67,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
     noSpeech: "Речь не распознана.",
     transcribeError: "Ошибка распознавания: {{error}}",
     insertFailed: "Не удалось вставить текст в промпт.",
+    autoLanguage: "Авто (EN + RU)",
     transcriptTitle: "Голосовая расшифровка",
     languageSet: "Язык голоса: {{language}}",
     chooseLanguage: "Язык голоса",
@@ -128,6 +131,7 @@ function formatElapsed(ms: number): string {
 }
 
 function languageInfo(code: string) {
+  if (code === "auto") return AUTO_LANGUAGE;
   return LANGUAGES.find((l) => l.code === code) || LANGUAGES[0];
 }
 
@@ -158,7 +162,7 @@ export default Plugin.define({
 
     // Persisted settings (synced across TUI instances).
     const [settings, updateSettings] = context.storage.store("settings", {
-      initial: { active: preferred, enabled: [...DEFAULT_ENABLED] },
+      initial: { active: "auto", enabled: [...DEFAULT_ENABLED], v: 2 },
     });
 
     function enabledCodes(): string[] {
@@ -166,15 +170,20 @@ export default Plugin.define({
       return LANGUAGES.map((l) => l.code).filter((code) => raw.includes(code));
     }
 
-    // Normalize loaded settings once.
+    // Normalize loaded settings once; migrate old single-language defaults to Auto.
     {
       const codes = enabledCodes();
       const valid = codes.length ? codes : [...DEFAULT_ENABLED];
-      const active = valid.includes(settings.active) ? settings.active : valid.includes(preferred) ? preferred : valid[0];
-      if (!codes.length || active !== settings.active || valid.join(",") !== codes.join(",")) {
+      const migrating = (settings as any).v !== 2;
+      let active = settings.active;
+      if (migrating && valid.length > 1) active = "auto";
+      else if (active !== "auto" && !valid.includes(active)) active = valid.length > 1 ? "auto" : valid[0];
+      else if (active === "auto" && valid.length < 2) active = valid[0];
+      if (migrating || !codes.length || active !== settings.active || valid.join(",") !== codes.join(",")) {
         await updateSettings((draft: any) => {
           draft.enabled = valid;
           draft.active = active;
+          draft.v = 2;
         });
       }
     }
@@ -317,7 +326,7 @@ export default Plugin.define({
         const audioB64 = wav.toString("base64");
         await engine.prepare();
         const language = settings.active;
-        const result = await engine.transcribeBase64(audioB64, language);
+        const result = await engine.transcribeBase64(audioB64, language, enabledCodes());
         setState((s: any) => {
           s.transcribing = false;
         });
@@ -383,19 +392,31 @@ export default Plugin.define({
     async function chooseLanguage() {
       const list = LANGUAGES.filter((l) => enabledCodes().includes(l.code));
       if (!list.length) return;
-      const selected = await context.ui.dialog.select({
-        title: t("chooseLanguage"),
-        current: settings.active,
-        options: list.map((l) => ({
+      const options: any[] = [];
+      if (list.length > 1) {
+        options.push({
+          title: t("autoLanguage"),
+          value: "auto",
+          description: settings.active === "auto" ? t("active") : undefined,
+        });
+      }
+      for (const l of list) {
+        options.push({
           title: l.label,
           value: l.code,
           description: l.code === settings.active ? t("active") : undefined,
-        })),
+        });
+      }
+      const selected = await context.ui.dialog.select({
+        title: t("chooseLanguage"),
+        current: settings.active,
+        options,
       });
       if (!selected) return;
       const code = String(selected);
       await updateSettings((draft: any) => {
         draft.active = code;
+        draft.v = 2;
       });
       showToast(t("languageSet", { language: languageInfo(code).label }), "success", 1800);
     }
@@ -422,7 +443,12 @@ export default Plugin.define({
         await updateSettings((draft: any) => {
           const current = Array.isArray(draft.enabled) ? draft.enabled : [];
           draft.enabled = LANGUAGES.map((l) => l.code).filter((c) => (c === code ? !has : current.includes(c)));
-          if (!draft.enabled.includes(draft.active)) draft.active = draft.enabled[0];
+          if (draft.enabled.length > 1) {
+            if (draft.active !== "auto" && !draft.enabled.includes(draft.active)) draft.active = "auto";
+          } else {
+            draft.active = draft.enabled[0];
+          }
+          draft.v = 2;
         });
       }
       showToast(t("languagesSaved"), "success", 1800);

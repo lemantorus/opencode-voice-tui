@@ -1,6 +1,6 @@
 {
   "name": "opencode-voice-tui",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local speech-to-text dictation for OpenCode TUI, powered by TinyASR",
   "license": "MIT",
   "type": "module",

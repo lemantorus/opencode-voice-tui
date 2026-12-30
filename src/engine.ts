@@ -534,21 +534,22 @@ export class TinyAsrEngine {
     }
   }
 
-  async transcribe(filePath: string, language: string) {
-    return await this._requestTranscribe({ path: filePath }, language);
+  async transcribe(filePath: string, language: string, languages?: string[]) {
+    return await this._requestTranscribe({ path: filePath }, language, languages);
   }
 
-  async transcribeBase64(audioBase64: string, language: string) {
-    return await this._requestTranscribe({ audio_b64: audioBase64 }, language);
+  async transcribeBase64(audioBase64: string, language: string, languages?: string[]) {
+    return await this._requestTranscribe({ audio_b64: audioBase64 }, language, languages);
   }
 
-  async _requestTranscribe(fields: Record<string, any>, language: string): Promise<any> {
+  async _requestTranscribe(fields: Record<string, any>, language: string, languages?: string[]): Promise<any> {
     await this.prepare();
     if (!this.isReady()) throw new VoiceError("TinyASR is not ready.", "not_ready");
     const child = this.child;
     if (!child || !child.stdin || child.stdin.destroyed) throw new VoiceError("TinyASR helper is not running.", "worker_not_running");
     const id = this.nextId++;
-    const payload = JSON.stringify(Object.assign({ id, op: "transcribe", language }, fields)) + "\n";
+    const allowed = Array.isArray(languages) && languages.length ? languages : undefined;
+    const payload = JSON.stringify(Object.assign({ id, op: "transcribe", language, languages: allowed }, fields)) + "\n";
     return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.pending.has(id)) return;
