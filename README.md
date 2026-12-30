@@ -9,6 +9,8 @@ Press **Alt+M** (or run `/voice`), speak, press **Alt+M** again — the transcri
 
 ![OpenCode Voice demo — Desktop composer, Settings, and TUI /voice → transcript](docs/demo.gif)
 
+[Watch the 1280×720 demo video (demo.mp4)](docs/demo.mp4)
+
 ![OpenCode TUI with voice status in the prompt footer](docs/screenshots/tui-idle.png)
 
 ![OpenCode TUI recording with animated waveform and timer](docs/screenshots/tui-recording.png)
